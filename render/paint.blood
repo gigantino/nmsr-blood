@@ -1,0 +1,67 @@
+namespace nmsr.render
+
+@derive(Copy)
+priv struct Color {
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+}
+
+priv struct Paint {
+    w: u32
+    h: u32
+    texels: Vec<Color>
+    is_smooth: bool
+}
+
+priv fn paint_from(img: image.Image, is_smooth: bool) -> Paint {
+    let count = img.w.to_u64() * img.h.to_u64()
+    let texels: Vec<Color> = Vec.with_capacity(count)
+    let bytes = img.pixels.view_of()
+    for i in 0..count {
+        let alpha = bytes[i * 4 + 3].to_f32()
+        let share = alpha / 255.0
+        texels.push(Color {
+            r: (bytes[i * 4].to_f32() * share).to_u8().to_f32()
+            g: (bytes[i * 4 + 1].to_f32() * share).to_u8().to_f32()
+            b: (bytes[i * 4 + 2].to_f32() * share).to_u8().to_f32()
+            a: alpha
+        })
+    }
+    Paint { w: img.w, h: img.h, texels, is_smooth }
+}
+
+priv fn texel_at(position: f64, count: u32) -> u32 {
+    std.num.min<u32>(position.to_u32(), count - 1)
+}
+
+priv fn nearest(paint: Paint, u: f64, v: f64) -> u64 {
+    let x = texel_at(u * paint.w.to_f64(), paint.w)
+    let y = texel_at(v * paint.h.to_f64(), paint.h)
+    y.to_u64() * paint.w.to_u64() + x.to_u64()
+}
+
+priv fn mix(from: Color, to: Color, share: f32) -> Color {
+    Color {
+        r: from.r + (to.r - from.r) * share
+        g: from.g + (to.g - from.g) * share
+        b: from.b + (to.b - from.b) * share
+        a: from.a + (to.a - from.a) * share
+    }
+}
+
+priv fn smooth(paint: Paint, u: f64, v: f64) -> Color {
+    let x = std.f64.clamp(u * paint.w.to_f64() - 0.5, 0.0, (paint.w - 1).to_f64())
+    let y = std.f64.clamp(v * paint.h.to_f64() - 0.5, 0.0, (paint.h - 1).to_f64())
+    let left = x.to_u64()
+    let top = y.to_u64()
+    let right = std.num.min<u64>(left + 1, (paint.w - 1).to_u64())
+    let bottom = std.num.min<u64>(top + 1, (paint.h - 1).to_u64())
+    let row = paint.w.to_u64()
+    let dx = (x - left.to_f64()).to_f32()
+    let dy = (y - top.to_f64()).to_f32()
+    let upper = mix(paint.texels[top * row + left], paint.texels[top * row + right], dx)
+    let lower = mix(paint.texels[bottom * row + left], paint.texels[bottom * row + right], dx)
+    mix(upper, lower, dy)
+}

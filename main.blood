@@ -1,0 +1,84 @@
+namespace nmsr
+
+priv const CACHE_FOLDER: str = "cache"
+priv const SETTINGS_FILE: str = "config.toml"
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn read_settings() -> nmsr.settings.Settings needs { std.sys.Fs, std.sys.Env } fails { nmsr.settings.Error } {
+    let has_file = std.sys.Fs.exists(SETTINGS_FILE) catch { e => fail nmsr.settings.Error { text: "could not read $e" } }
+    let text = if has_file {
+        std.text.from_utf8_lossy(std.sys.Fs.read(SETTINGS_FILE) catch { e => fail nmsr.settings.Error { text: "could not read $e" } })
+    } else {
+        ""
+    }
+    nmsr.settings.read(text)?
+}
+
+priv fn warm_up(settings: nmsr.settings.Settings, wardrobe: nmsr.armor.Wardrobe, stop: std.sync.WaitFlag) needs { nmsr.web.Online } {
+    if settings.limits.has_armor { wardrobe.stock() catch { e => if !stop.is_set() { say(e.text()) } } }
+    for kept in settings.caching.kept {
+        let entry = nmsr.request.Entry.parse(kept.entry) catch { e => {
+            say("could not load ${kept.entry}: ${e.text()}")
+            continue
+        } }
+        let _ = nmsr.players.Players.find(entry, .None) catch { e => {
+            say("could not load ${kept.entry}: ${e.text()}")
+            continue
+        } }
+    }
+}
+
+priv fn keep_clean(cache: nmsr.players.Cache, every: std.time.Duration, stop: std.sync.WaitFlag) needs { nmsr.players.Disk } {
+    loop {
+        cache.clean()
+        if stop.wait_timeout(every.ns.to_u64()) { return }
+    }
+}
+
+priv fn run() needs { std.sys.Host, std.tasks.Tasks, http.Client } fails { nmsr.settings.Error, nmsr.web.ServeError } {
+    let settings = read_settings()?
+    for note in settings.notes { say(note) }
+    let written = "${settings.server.address}:${settings.server.port}"
+    let address = std.sys.SocketAddr.parse(written) catch { _ => fail nmsr.settings.Error { text: "$written is not an address to listen on" } }
+    let cache = nmsr.players.Cache.open(CACHE_FOLDER, settings.caching.clone()) catch {
+        e => fail nmsr.settings.Error { text: "could not make $e" }
+    }
+    let wardrobe = nmsr.armor.Wardrobe.new("$CACHE_FOLDER/armor")
+    let site = nmsr.web.Site {
+        limits: settings.limits.clone()
+        caching: settings.caching.clone()
+        samples: settings.samples
+        static_files: settings.server.static_files.clone()
+        wardrobe: nmsr.armor.Wardrobe.new("$CACHE_FOLDER/armor")
+    }
+    let directory = nmsr.players.Directory.new(settings.mojang.clone(), cache.clone())
+    let stop = std.sync.WaitFlag.new()
+    provide { nmsr.players.FromMojang(move directory) } {
+        provide { nmsr.web.Pages(move site) } {
+            scope {
+                let warming = fork { warm_up(settings, wardrobe, stop) }
+                let tidying = fork { keep_clean(cache, settings.caching.cleanup_every, stop) }
+                let ending = try { nmsr.web.serve(address)? }
+                stop.notify_all()
+                warming.cancel()
+                tidying.join_ok()
+                ending?
+            }
+        }
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let trouble = try {
+            run()?
+            return
+        } catch {
+            nmsr.settings.Error { text } => text
+            nmsr.web.ServeError { text } => text
+        }
+        say(trouble)
+        std.sys.Process.exit(1)
+    }
+}

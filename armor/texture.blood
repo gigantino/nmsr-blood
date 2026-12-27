@@ -1,0 +1,128 @@
+namespace nmsr.armor
+
+@derive(Eq, Show)
+pub struct Outfit {
+    pub helmet: Option<Piece> = .None
+    pub chestplate: Option<Piece> = .None
+    pub leggings: Option<Piece> = .None
+    pub boots: Option<Piece> = .None
+}
+
+pub fn Outfit.worn(outfit: Outfit) -> nmsr.parts.Worn {
+    nmsr.parts.Worn {
+        helmet: outfit.helmet is .Some(_)
+        chestplate: outfit.chestplate is .Some(_)
+        leggings: outfit.leggings is .Some(_)
+        boots: outfit.boots is .Some(_)
+    }
+}
+
+priv struct Placed {
+    slot: nmsr.parts.ArmorSlot
+    piece: Piece
+}
+
+priv fn placed(outfit: Outfit) -> Vec<Placed> {
+    let all: Vec<Placed> = []
+    if outfit.helmet is .Some(piece) { all.push(Placed { slot: .Helmet, piece: piece.clone() }) }
+    if outfit.chestplate is .Some(piece) { all.push(Placed { slot: .Chestplate, piece: piece.clone() }) }
+    if outfit.leggings is .Some(piece) { all.push(Placed { slot: .Leggings, piece: piece.clone() }) }
+    if outfit.boots is .Some(piece) { all.push(Placed { slot: .Boots, piece: piece.clone() }) }
+    all
+}
+
+priv fn covered(slot: nmsr.parts.ArmorSlot) -> Vec<nmsr.parts.BodyPart> {
+    match slot {
+        .Helmet => [.Head]
+        .Chestplate => [.Body, .LeftArm, .RightArm]
+        .Leggings => [.Body, .LeftLeg, .RightLeg]
+        .Boots => [.LeftLeg, .RightLeg]
+    }
+}
+
+priv fn channel(argb: u32, shift: u32) -> f32 { ((argb >> shift) & 0xff).to_f32() / 255.0 }
+
+priv fn byte(value: f32) -> u32 { (value * 255.0).to_u8().to_u32() }
+
+priv fn over(below: u32, above: u32) -> u32 {
+    let alpha = above >> 24
+    if alpha == 0 { return below }
+    if alpha == 255 { return above }
+    let a = channel(above, 24)
+    let b = channel(below, 24)
+    let total = a + b - a * b
+    let out = byte(total) << 24
+    for shift in [16u32, 8u32, 0u32] {
+        let mixed = channel(above, shift) * a + channel(below, shift) * b * (1.0 - a)
+        out = out | byte(mixed / total) << shift
+    }
+    out
+}
+
+priv fn lay_over(mut target: image.Image, layer: image.Image, uv: nmsr.parts.FaceUv) {
+    for y in uv.top_left.y..uv.bottom_right.y {
+        for x in uv.top_left.x..uv.bottom_right.x {
+            let above = nmsr.skin.argb_at(layer, x, y) ?? 0
+            let below = nmsr.skin.argb_at(target, x, y) ?? 0
+            nmsr.skin.put(mut target, x, y, over(below, above))
+        }
+    }
+}
+
+priv fn wear(mut target: image.Image, layer: image.Image, slot: nmsr.parts.ArmorSlot) {
+    for body in covered(slot) {
+        let .Cube(uvs) = nmsr.parts.base_part(body, .Steve).shape else { continue }
+        for uv in [uvs.up, uvs.down, uvs.north, uvs.south, uvs.east, uvs.west] { lay_over(mut target, layer, uv) }
+    }
+}
+
+priv fn dye(mut layer: image.Image, color: u32) {
+    let i = 0u64
+    while i < layer.pixels.len() {
+        for c in 0u64..3 {
+            let tint = ((color >> (16 - c * 8).to_u32()) & 0xff).to_f32()
+            layer.pixels[i + c] = (layer.pixels[i + c].to_f32() / 255.0 * tint).to_u8()
+        }
+        i = i + 4
+    }
+}
+
+priv fn inlay_trim(mut layer: image.Image, colors: [u32; 8]) {
+    let i = 0u64
+    while i < layer.pixels.len() {
+        let grey = layer.pixels[i]
+        if layer.pixels[i + 3] != 0 && grey % 32 == 0 {
+            let color = colors[(grey / 32).to_u64()]
+            layer.pixels[i] = (color >> 16).to_u8()
+            layer.pixels[i + 1] = (color >> 8).to_u8()
+            layer.pixels[i + 2] = color.to_u8()
+        }
+        i = i + 4
+    }
+}
+
+pub struct Textures {
+    pub main: image.Image
+    pub leggings: Option<image.Image>
+}
+
+pub fn Wardrobe.textures(w: Wardrobe, outfit: Outfit) -> Textures needs { Online } fails { Error } {
+    let main = nmsr.skin.blank(64, 64)
+    let leggings = nmsr.skin.blank(64, 64)
+    for item in placed(outfit) {
+        let is_leggings = item.slot is .Leggings
+        let layers: Vec<image.Image> = []
+        let base = material_layer(w, item.piece.material, is_leggings)?
+        if item.piece.material is .Leather { dye(mut base, item.piece.dye) }
+        layers.push(nmsr.skin.upgrade_legacy(move base))
+        for trim in item.piece.trims {
+            let layer = pattern_layer(w, trim.pattern, is_leggings)?
+            inlay_trim(mut layer, palette_on(item.piece.material, trim.inlay))
+            layers.push(nmsr.skin.upgrade_legacy(move layer))
+        }
+        for layer in layers {
+            if is_leggings { wear(mut leggings, layer, item.slot) } else { wear(mut main, layer, item.slot) }
+        }
+    }
+    Textures { main, leggings: if outfit.leggings is .Some(_) { .Some(leggings) } else { .None } }
+}

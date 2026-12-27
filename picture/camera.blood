@@ -1,0 +1,62 @@
+namespace nmsr.picture
+
+@derive(Copy)
+priv struct Shift {
+    up: f32
+    back: f32
+}
+
+priv fn shift(mut camera: nmsr.render.Camera, by: Shift) {
+    camera.look_at.y = camera.look_at.y + by.up
+    camera.move_back(by.back)
+}
+
+priv fn turn_upside_down(mode: nmsr.request.Mode, mut camera: nmsr.render.Camera) {
+    if mode.is_bust() {
+        camera.look_at.y = camera.look_at.y - 16.0
+    } else if mode.is_head() {
+        camera.look_at.y = 4.0
+    } else {
+        camera.look_at.y = camera.look_at.y - 1.0
+    }
+}
+
+priv fn room_for_ears(mode: nmsr.request.Mode, ears: nmsr.ears.Features, is_upside_down: bool) -> Shift {
+    if !(ears.ear_mode is .Around | .Above) { return Shift { up: 0.0, back: 0.0 } }
+    let by = Shift { up: 2.5, back: 3.5 }
+    if !mode.is_isometric() {
+        by.back = by.back + 4.0
+    } else if !mode.is_front() {
+        by.up = by.up + 0.25
+    }
+    if mode.is_front() && !(mode is .Face) { by.back = by.back - 1.25 }
+    if mode is .FullBodyIso { by.back = by.back - 1.0 }
+    if mode is .Face {
+        by.up = by.up + 1.5
+        by.back = by.back + 0.25
+    }
+    if is_upside_down { by.up = -by.up }
+    by
+}
+
+priv fn room_for_deadmau5(mode: nmsr.request.Mode, is_upside_down: bool) -> Shift {
+    let more: f32 = match mode {
+        .Face => 0.75
+        .FullBodyIso | .FrontFull => -1.0
+        .HeadIso => -0.5
+        .FullBody | .BodyBust => 2.0
+        .FrontBust => -2.5
+        .Head => 5.0
+        _ => 0.0
+    }
+    Shift { up: if is_upside_down { -1.5 } else { 2.5 }, back: 3.5 + more }
+}
+
+priv fn camera_for(r: nmsr.request.Request, context: nmsr.parts.Context) -> nmsr.render.Camera {
+    let camera = r.camera()
+    let is_upside_down = context.is_upside_down
+    if is_upside_down { turn_upside_down(r.mode, mut camera) }
+    if context.ears is .Some(ears) { shift(mut camera, room_for_ears(r.mode, ears, is_upside_down)) }
+    if context.has_deadmau5_ears { shift(mut camera, room_for_deadmau5(r.mode, is_upside_down)) }
+    camera
+}

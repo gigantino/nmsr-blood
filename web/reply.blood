@@ -1,0 +1,55 @@
+namespace nmsr.web
+
+pub const VERSION: str = "0.1.0"
+
+priv const PLAIN_TEXT: str = "text/plain; charset=utf-8"
+
+pub struct Failure {
+    pub status: u16
+    pub text: str
+}
+
+pub fn Failure.reply(f: Failure) -> http.Response {
+    http.Response.text(f.status, f.text.clone()).with_content_type(PLAIN_TEXT).with_header("x-nmsr-version", VERSION)
+}
+
+priv fn bad_request(e: nmsr.request.Error) -> Failure {
+    Failure { status: 400, text: "Invalid player request: ${e.text()}" }
+}
+
+priv fn picture_failure(r: nmsr.request.Request, e: nmsr.picture.Error) -> Failure {
+    let status: u16 = match e {
+        .NoTexture(_) => 404
+        .BadImage(_) if r.entry is .Upload { .. } => 400
+        _ => 500
+    }
+    Failure { status, text: e.text() }
+}
+
+priv fn finish(req: http.Request, move reply: http.Response) -> http.Response needs { std.sys.Random } {
+    let id = req.header("x-request-id") ?? (std.Uuid.v4() ?? std.Uuid.nil()).text()
+    reply.with_header("x-request-id", id).with_header("access-control-allow-origin", "*")
+}
+
+priv fn preflight() -> http.Response {
+    http.Response.empty(200)
+        .with_header("access-control-allow-origin", "*")
+        .with_header("access-control-allow-methods", "*")
+        .with_header("allow", "GET,HEAD,POST")
+}
+
+priv fn path_parts(site: Site, req: http.Request) -> Vec<str> fails { Failure } {
+    let path = std.text.from_utf8_lossy(req.path())
+    let end = path.len()
+    if site.static_files is .Some(_) {
+        while end > 1 && path[..end].ends_with("/") { end = end - 1 }
+    }
+    let parts: Vec<str> = []
+    let trimmed = path[1..end].clone()
+    for raw in trimmed.split("/") {
+        let part = ""
+        std.url.decode_segment(raw, mut part) catch { _ => fail bad_request(.BadPath { reason: "Invalid URL: Cannot parse `$raw`" }) }
+        parts.push(part)
+    }
+    parts
+}

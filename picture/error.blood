@@ -1,0 +1,34 @@
+namespace nmsr.picture
+
+pub enum Error {
+    BadImage { reason: str }
+    Render(nmsr.render.Error)
+    Ears(nmsr.ears.Error)
+    Armor(nmsr.armor.Error)
+    Export(nmsr.blockbench.Error)
+    NoTexture { name: str }
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .BadImage(reason) => "Render error: Unable to convert image from raw bytes: $reason"
+        .Render(inner) => "Render error: ${inner.text()}"
+        .Ears(inner) => "Ears error: ${inner.text()}"
+        .Armor(inner) => "Armor manager error: ${inner.text()}"
+        .Export(inner) => "Unable to generate blockbench project: ${inner.text()}"
+        .NoTexture(name) => "Invalid player request: Missing $name texture"
+    }
+}
+
+pub fn decode(data: [u8]) -> image.Image fails { Error } {
+    image.decode(data, image.Caps.default()) catch { e => fail Error.BadImage { reason: nmsr.skin.why(e) } }
+}
+
+priv fn readable(data: [u8]) -> Option<image.Image> {
+    let decoded = try { image.decode(data, image.Caps.default())? }
+    decoded.ok()
+}
+
+pub fn encode(img: image.Image) -> Vec<u8> fails { Error } {
+    image.png_encode(img) catch { e => fail Error.BadImage { reason: nmsr.skin.why(e) } }
+}

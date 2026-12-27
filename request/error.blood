@@ -1,0 +1,29 @@
+namespace nmsr.request
+
+pub enum Error {
+    InvalidUuid { reason: str }
+    WrongUuidVersion { value: str, version: u8 }
+    InvalidPlayer { text: str }
+    UnknownMode { name: str }
+    InvalidSetting { name: str, expected: str }
+    NotInThisMode { what: str, advice: str }
+    BadPath { reason: str }
+    BadQuery { reason: str }
+    BadUpload { reason: str }
+    WrongMethod { used: str, wanted: str }
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .InvalidUuid(reason) => "Invalid UUID: $reason"
+        .WrongUuidVersion { value, version } => "The UUID you requested ($value) has version $version instead of version 4. Version 4 UUIDs are required for online player skins."
+        .InvalidPlayer(text) => text.clone()
+        .UnknownMode(name) => "Invalid render mode: $name"
+        .InvalidSetting { name, expected } => "The render setting you've specified ($name) is invalid. Valid values should be $expected."
+        .NotInThisMode { what, advice } => "You've specified $what which is invalid for this mode. $advice"
+        .BadPath(reason) => "Path Rejection Error: $reason"
+        .BadQuery(reason) => "Query Rejection Error: Failed to deserialize query string: $reason"
+        .BadUpload(reason) => "Unable to decode multipart: $reason"
+        .WrongMethod { used, wanted } => "Invalid HTTP Method. Did you mean to use \"$wanted\" instead of \"$used\"? This endpoint only supports \"$wanted\"."
+    }
+}

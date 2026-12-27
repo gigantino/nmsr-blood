@@ -1,0 +1,144 @@
+namespace nmsr.request
+
+pub struct Params {
+    pub excluded: Features = NO_FEATURES
+    pub model: Option<nmsr.parts.Model> = .None
+    pub extra: Extra = Extra {}
+}
+
+pub struct BadParam { pub field: str, pub reason: str }
+
+priv fn field_named(key: str) -> Option<str> {
+    match key {
+        "exclude" | "no" => .Some("exclude")
+        "yaw" | "y" => .Some("yaw")
+        "pitch" | "p" => .Some("pitch")
+        "roll" | "r" => .Some("roll")
+        "width" | "w" => .Some("width")
+        "height" | "h" => .Some("height")
+        "deadmau5_ears" | "deadmau5ears" => .Some("deadmau5_ears")
+        "upside_down" | "upsidedown" => .Some("upside_down")
+        "arms" | "arm" => .Some("arms")
+        "distance" | "d" => .Some("distance")
+        "x_pos" | "xpos" => .Some("x_pos")
+        "y_pos" | "ypos" => .Some("y_pos")
+        "z_pos" | "zpos" => .Some("z_pos")
+        "time" | "t" => .Some("time")
+        "limb_swing" | "swing" => .Some("limb_swing")
+        "noshading" | "nolayers" | "process" | "back" | "model" | "alex" | "steve" | "pos"
+        | "helmet" | "chestplate" | "leggings" | "boots" => .Some(key.clone())
+        _ => .None
+    }
+}
+
+priv fn number(field: str, value: str) -> Option<f32> fails { BadParam } {
+    let parsed = std.num.parse_f32(value) ?? std.f32.NAN
+    if !std.f32.is_finite(parsed) { fail BadParam { field: field.clone(), reason: "invalid float literal" } }
+    .Some(parsed)
+}
+
+priv fn pixels(field: str, value: str) -> Option<u32> fails { BadParam } {
+    .Some(std.num.parse_u32(value) catch {
+        _ => fail BadParam { field: field.clone(), reason: "invalid digit found in string" }
+    })
+}
+
+priv fn features_in(field: str, value: str) -> Features fails { BadParam } {
+    let features = NO_FEATURES
+    if value.is_empty() { return features }
+    for name in value.split(",") {
+        features.add(Feature.parse(name) ?? fail BadParam { field: field.clone(), reason: "unknown feature $name" })
+    }
+    features
+}
+
+priv fn model_named(field: str, value: str) -> Option<nmsr.parts.Model> fails { BadParam } {
+    match value {
+        "steve" | "wide" => .Some(.Steve)
+        "alex" | "slim" => .Some(.Alex)
+        _ => fail BadParam { field: field.clone(), reason: "unknown model $value" }
+    }
+}
+
+priv fn piece(field: str, value: str) -> Option<nmsr.armor.Piece> fails { BadParam } {
+    .Some(nmsr.armor.Piece.parse(value) catch { e => fail BadParam { field: field.clone(), reason: e.text() } })
+}
+
+priv fn leggings(field: str, value: str) -> Option<nmsr.armor.Piece> fails { BadParam } {
+    let found = piece(field, value)?
+    if found is .Some(p) && p.material is .Turtle { fail BadParam { field: field.clone(), reason: "there are no turtle leggings" } }
+    found
+}
+
+priv fn position(field: str, value: str) -> [f32; 3] fails { BadParam } {
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    let count = 0u64
+    for part in value.split(",") {
+        let v = number(field, part)?
+        if count < 3 { out[count] = v ?? 0.0 }
+        count = count + 1
+    }
+    if count != 3 { fail BadParam { field: field.clone(), reason: "expected 3 numbers separated by commas, found $count" } }
+    out
+}
+
+pub fn read_params(pairs: [(str, str)]) -> Params fails { BadParam } {
+    let params = Params {}
+    let seen: Vec<str> = []
+    let is_alex = false
+    let is_steve = false
+    params.excluded.add(.Deadmau5Ears)
+    params.excluded.add(.UpsideDown)
+    let listed = NO_FEATURES
+    let pos: Option<[f32; 3]> = .None
+    for (key, value) in pairs {
+        let .Some(field) = field_named(key) else { continue }
+        if seen.contains(field) { fail BadParam { field: field.clone(), reason: "duplicate field" } }
+        seen.push(field.clone())
+        match field {
+            "exclude" => listed = features_in(field, value)?
+            "noshading" => params.excluded.add(.Shading)
+            "nolayers" => {
+                params.excluded.add(.BodyLayers)
+                params.excluded.add(.HatLayer)
+            }
+            "process" => params.excluded.add(.UnprocessedSkin)
+            "deadmau5_ears" => params.excluded.drop(.Deadmau5Ears)
+            "upside_down" => params.excluded.drop(.UpsideDown)
+            "yaw" => params.extra.yaw = number(field, value)?
+            "pitch" => params.extra.pitch = number(field, value)?
+            "roll" => params.extra.roll = number(field, value)?
+            "back" => params.extra.shows_back = true
+            "width" => params.extra.width = pixels(field, value)?
+            "height" => params.extra.height = pixels(field, value)?
+            "model" => params.model = model_named(field, value)?
+            "alex" => is_alex = true
+            "steve" => is_steve = true
+            "arms" => params.extra.arms = number(field, value)?
+            "distance" => params.extra.distance = number(field, value)?
+            "x_pos" => params.extra.x = number(field, value)?
+            "y_pos" => params.extra.y = number(field, value)?
+            "z_pos" => params.extra.z = number(field, value)?
+            "helmet" => params.extra.armor.helmet = piece(field, value)?
+            "chestplate" => params.extra.armor.chestplate = piece(field, value)?
+            "leggings" => params.extra.armor.leggings = leggings(field, value)?
+            "boots" => params.extra.armor.boots = piece(field, value)?
+            "time" => params.extra.time = number(field, value)?
+            "limb_swing" => params.extra.limb_swing = number(field, value)?
+            "pos" => pos = .Some(position(field, value)?)
+            _ => {}
+        }
+    }
+    params.excluded = params.excluded.plus(listed)
+    if pos is .Some(at) {
+        params.extra.x = .Some(at[0])
+        params.extra.y = .Some(at[1])
+        params.extra.z = .Some(at[2])
+    }
+    if is_alex {
+        params.model = .Some(.Alex)
+    } else if is_steve {
+        params.model = .Some(.Steve)
+    }
+    params
+}

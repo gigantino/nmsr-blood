@@ -1,0 +1,47 @@
+namespace nmsr.picture
+
+pub bundle Online = { nmsr.armor.Online }
+
+priv fn add_shadow_and_armor(mut textures: Map<nmsr.parts.Texture, image.Image>, r: nmsr.request.Request, wardrobe: nmsr.armor.Wardrobe) needs { Online } fails { Error } {
+    if r.features.has(.Shadow) { textures.insert(.Shadow, shadow(r.has_square_shadow())?) }
+    if r.extra.armor == (nmsr.armor.Outfit {}) { return }
+    let armor = wardrobe.textures(r.extra.armor) catch { e => fail Error.Armor(e) }
+    textures.insert(.Armor, armor.main)
+    if armor.leggings is .Some(img) { textures.insert(.Leggings, img) }
+}
+
+pub fn draw_model(r: nmsr.request.Request, player: nmsr.players.Player, wardrobe: nmsr.armor.Wardrobe, samples: u32) -> Vec<u8> needs { Online } fails { Error } {
+    let look = dress(r, player, true)?
+    add_shadow_and_armor(mut look.textures, r, wardrobe)?
+    let scene = nmsr.render.Scene {
+        parts: nmsr.parts.collect(look.context, r.mode.body_parts())
+        textures: look.textures
+        camera: camera_for(r, look.context)
+        sun: r.sun()
+        size: r.size()
+        samples
+    }
+    encode(nmsr.render.draw(scene) catch { e => fail Error.Render(e) })?
+}
+
+pub fn draw_skin(r: nmsr.request.Request, player: nmsr.players.Player) -> Vec<u8> fails { Error } {
+    if r.features.has(.UnprocessedSkin) { return player.skin.clone() }
+    let skin = decode(player.skin)?
+    let has_ears_feature = r.features.has(.Ears)
+    let ears: Option<nmsr.ears.Features> = .None
+    if has_ears_feature { ears = nmsr.ears.parse(skin) catch { e => fail Error.Ears(e) } }
+    encode(finish_skin(skin, has_ears_feature, ears)?)?
+}
+
+priv fn cape_in_skin(r: nmsr.request.Request, player: nmsr.players.Player) -> Option<Vec<u8>> {
+    if !r.features.has(.Ears) { return .None }
+    let data = read_ears(readable(player.skin)?)?.cape?
+    let .Some(cape) = readable(data) else { return .Some(data) }
+    .Some(encode(nmsr.ears.mojang_cape(cape)) ?? data)
+}
+
+pub fn draw_cape(r: nmsr.request.Request, player: nmsr.players.Player) -> Vec<u8> fails { Error } {
+    if cape_in_skin(r, player) is .Some(cape) { return cape }
+    if player.cape is .Some(cape) { return cape.clone() }
+    fail Error.NoTexture { name: "cloak" }
+}

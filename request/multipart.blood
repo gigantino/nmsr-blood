@@ -1,0 +1,112 @@
+namespace nmsr.request
+
+priv const MOST_FIELDS: u64 = 64
+
+pub struct Field {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+priv fn skip_spaces(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && (bytes[at] == ' ' || bytes[at] == '\t') { at = at + 1 }
+    at
+}
+
+priv struct Value {
+    text: str
+    end: u64
+}
+
+priv fn value_at(bytes: [u8], from: u64) -> Value {
+    let end = bytes.len()
+    let start = skip_spaces(bytes, from)
+    if start == end || bytes[start] != '"' {
+        let stop = std.bytes.find_byte(bytes, start, end, ';')
+        return Value { text: std.text.from_utf8_lossy(bytes[start..stop]).trim(), end: stop }
+    }
+    let value: Vec<u8> = []
+    let at = start + 1
+    while at < end && bytes[at] != '"' {
+        if bytes[at] == '\\' && at + 1 < end { at = at + 1 }
+        value.push(bytes[at])
+        at = at + 1
+    }
+    Value { text: std.text.from_utf8_lossy(value), end: std.bytes.find_byte(bytes, at, end, ';') }
+}
+
+priv fn parameter(header: str, wanted: str) -> Option<str> {
+    let bytes = std.bytes.of_str(header)
+    let end = bytes.len()
+    let at = std.bytes.find_byte(bytes, 0, end, ';')
+    while at < end {
+        let start = skip_spaces(bytes, at + 1)
+        let equals = std.bytes.find_byte2(bytes, start, end, '=', ';')
+        let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[start..equals])).trim()
+        at = equals
+        if equals < end && bytes[equals] == '=' {
+            let value = value_at(bytes, equals + 1)
+            if name == wanted { return .Some(value.text) }
+            at = value.end
+        }
+    }
+    .None
+}
+
+pub fn boundary_in(content_type: str) -> Option<str> {
+    let kind = content_type.split_once(";") catch { std.NotFound { .. } => return .None }
+    if std.text.ascii_lower_str(kind.before.trim()) != "multipart/form-data" { return .None }
+    let boundary = parameter(content_type, "boundary") ?? ""
+    if boundary.is_empty() || boundary.len() > 70 { .None } else { .Some(boundary) }
+}
+
+priv fn field_name(headers: [u8]) -> Option<str> {
+    for line in std.text.from_utf8_lossy(headers).split("\r\n") {
+        let header = line.split_once(":") catch { std.NotFound { .. } => continue }
+        if std.text.ascii_lower_str(header.before.trim()) == "content-disposition" { return parameter(header.after, "name") }
+    }
+    .None
+}
+
+pub fn read_fields(body: [u8], boundary: str) -> Vec<Field> fails { Error } {
+    let fields: Vec<Field> = []
+    let end = body.len()
+    let opening = std.bytes.of_str("--$boundary")
+    let closing = std.bytes.of_str("\r\n--$boundary")
+    let at = std.bytes.find(body, 0, end, opening) + opening.len()
+    loop {
+        if fields.len() > MOST_FIELDS { fail Error.BadUpload { reason: "the form has more than $MOST_FIELDS fields" } }
+        if at + 2 > end { fail Error.BadUpload { reason: "the form ends before its closing boundary" } }
+        if body[at] == '-' && body[at + 1] == '-' { return fields }
+        let line_end = std.bytes.find(body, at, end, b"\r\n")
+        let headers_end = std.bytes.find(body, line_end, end, b"\r\n\r\n")
+        if headers_end == end { fail Error.BadUpload { reason: "a form field has no end to its headers" } }
+        let start = headers_end + 4
+        let stop = std.bytes.find(body, start, end, closing)
+        if stop == end { fail Error.BadUpload { reason: "the form ends before its closing boundary" } }
+        if field_name(body[line_end..headers_end]) is .Some(name) {
+            fields.push(Field { name, data: body[start..stop].to_vec() })
+        }
+        at = stop + closing.len()
+    }
+}
+
+pub fn read_upload(content_type: str, body: [u8]) -> (Entry, Params) fails { Error } {
+    let boundary = boundary_in(content_type) ?? fail Error.BadUpload { reason: "expected multipart/form-data with a boundary" }
+    let skin: Option<Vec<u8>> = .None
+    let cape: Option<Vec<u8>> = .None
+    let pairs: Vec<(str, str)> = []
+    for field in move read_fields(body, boundary)? {
+        match field.name {
+            "skin" | "texture" => skin = .Some(field.data)
+            "cape" => cape = .Some(field.data)
+            _ => {
+                pairs.retain({ pair => pair.0 != field.name })
+                pairs.push((field.name.clone(), std.text.from_utf8_lossy(field.data)))
+            }
+        }
+    }
+    let params = read_params(pairs) catch { e => fail Error.BadUpload { reason: "${e.field}: ${e.reason}" } }
+    let .Some(data) = skin else { fail Error.BadUpload { reason: "missing field `skin`" } }
+    (.Upload { skin: data, cape }, params)
+}

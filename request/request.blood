@@ -1,0 +1,135 @@
+namespace nmsr.request
+
+pub struct Request {
+    pub mode: Mode
+    pub entry: Entry
+    pub model: Option<nmsr.parts.Model>
+    pub features: Features
+    pub extra: Extra
+}
+
+pub struct Limits {
+    pub modes: Vec<Mode> = []
+    pub features: Features = NO_FEATURES
+    pub has_armor: bool = true
+}
+
+priv const DEADMAU5: (str, str) = ("deadmau5", "1e18d5ff-643d-45c8-b509-43b8461d8614")
+priv const GRUMM: (str, str) = ("grumm", "e6b5c088-0680-44df-9e1b-9bf11792291b")
+priv const DINNERBONE: (str, str) = ("dinnerbone", "61699b2e-d327-4a01-9f1e-0ea8c3f06bc6")
+
+priv fn is_player(entry: Entry, player: (str, str)) -> bool {
+    match entry {
+        .PlayerName(name) => std.text.ascii_lower_str(name) == player.0
+        .PlayerUuid(id) => id.text() == player.1
+        _ => false
+    }
+}
+
+priv fn settle_features(mut r: Request) {
+    if r.mode is .Skin {
+        r.features = r.features.shared(Features.of([.UnprocessedSkin, .Ears]))
+    } else {
+        r.features.drop(.UnprocessedSkin)
+    }
+    if r.mode.is_head() {
+        r.features.drop(.BodyLayers)
+        r.features.drop(.Cape)
+        r.extra.armor.chestplate = .None
+        r.extra.armor.leggings = .None
+        r.extra.armor.boots = .None
+    }
+    if r.mode is .Custom { r.features.add(.Custom) } else { r.features.drop(.Custom) }
+    if r.extra.is_empty() { r.features.drop(.ExtraSettings) } else { r.features.add(.ExtraSettings) }
+    if is_player(r.entry, DEADMAU5) { r.features.add(.Deadmau5Ears) }
+    if is_player(r.entry, GRUMM) || is_player(r.entry, DINNERBONE) { r.features.add(.UpsideDown) }
+}
+
+pub fn Request.new(mode: Mode, move entry: Entry, move params: Params) -> Request fails { Error } {
+    params.extra.settle(mode)?
+    let r = Request {
+        mode
+        entry
+        model: params.model
+        features: EVERY_FEATURE.minus(params.excluded)
+        extra: params.extra
+    }
+    settle_features(mut r)
+    r
+}
+
+pub fn Request.restrict(mut r: Request, limits: Limits) {
+    if limits.features.has(.ExtraSettings) { r.extra = Extra {} }
+    r.features = r.features.minus(limits.features)
+    if !limits.has_armor { r.extra.armor = nmsr.armor.Outfit {} }
+}
+
+pub fn Request.size(r: Request) -> nmsr.render.Size { r.extra.size(r.mode) }
+
+priv fn distance_offset(r: Request) -> f32 {
+    let offset = r.extra.distance ?? 0.0
+    let has_helmet = r.extra.armor.helmet is .Some(_)
+    if !r.mode.is_isometric() && (has_helmet || r.extra.armor.boots is .Some(_)) { offset = offset + 2.0 }
+    if r.mode is .Face && has_helmet { offset = offset + 0.5 }
+    offset
+}
+
+priv fn target_size(r: Request) -> nmsr.render.Size {
+    let size = r.size()
+    if !r.mode.is_bust() { return size }
+    let whole = r.mode.camera().size
+    if size == r.mode.size() { return whole }
+    nmsr.render.Size { width: size.width, height: (size.width.to_f32() / whole.aspect()).to_u32() }
+}
+
+pub fn Request.camera(r: Request) -> nmsr.render.Camera {
+    let camera = r.mode.camera()
+    if !r.mode.is_front() {
+        camera.yaw = r.extra.yaw ?? camera.yaw
+        camera.pitch = r.extra.pitch ?? camera.pitch
+        camera.roll = r.extra.roll ?? camera.roll
+        if r.extra.shows_back { camera.yaw = camera.yaw - 180.0 }
+    }
+    if r.mode is .Custom {
+        camera.look_at = math.Vec3.new(
+            r.extra.x ?? camera.look_at.x,
+            r.extra.y ?? camera.look_at.y,
+            r.extra.z ?? camera.look_at.z,
+        )
+    }
+    camera.move_back(distance_offset(r))
+    camera.size = target_size(r)
+    camera
+}
+
+pub fn Request.sun(r: Request) -> nmsr.render.Sun {
+    if !r.features.has(.Shading) { return nmsr.render.FLAT_LIGHT }
+    let camera = r.camera()
+    let is_facing_away = std.f32.abs(std.f32.abs(camera.yaw) - 180.0) < 0.01
+    let yaw = if is_facing_away {
+        std.f32.abs(camera.yaw) + 90.0
+    } else if camera.yaw >= 0.0 || camera.yaw <= -90.0 {
+        camera.yaw
+    } else {
+        camera.yaw + 90.0
+    }
+    let quarter = std.f32.floor((yaw + 180.0) / 90.0) * 90.0
+    let turn = math.Quat.from_euler(.Zxy, nmsr.render.radians(camera.roll), 0.0, nmsr.render.radians(quarter))
+    nmsr.render.Sun {
+        direction: turn.mul_vec3(math.Vec3.new(0.0, -6.21, 6.21)).mul(math.Vec3.new(1.0, 1.0, -1.0))
+        intensity: 2.0
+        ambient: 0.621
+    }
+}
+
+pub fn Request.arm_rotation(r: Request) -> Option<f32> {
+    if r.extra.arms is .Some(_) { return r.extra.arms }
+    if r.extra.time is .Some(_) { .None } else { .Some(r.mode.arm_degrees()) }
+}
+
+pub fn Request.has_square_shadow(r: Request) -> bool { r.mode is .Head | .HeadIso }
+
+pub fn Request.shadow_y(r: Request) -> Option<f32> {
+    if !r.features.has(.Shadow) { return .None }
+    .Some(if r.has_square_shadow() && !r.features.has(.UpsideDown) { 24.0 } else { 0.0 })
+}

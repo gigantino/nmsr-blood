@@ -1,0 +1,139 @@
+namespace nmsr.parts
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum BodyPart {
+    Head
+    Body
+    LeftArm
+    RightArm
+    LeftLeg
+    RightLeg
+    HeadLayer
+    BodyLayer
+    LeftArmLayer
+    RightArmLayer
+    LeftLegLayer
+    RightLegLayer
+}
+
+pub const EVERY_PART: [BodyPart; 12] = [
+    .Head, .Body, .LeftArm, .RightArm, .LeftLeg, .RightLeg,
+    .HeadLayer, .BodyLayer, .LeftArmLayer, .RightArmLayer, .LeftLegLayer, .RightLegLayer,
+]
+
+pub fn BodyPart.base(part: BodyPart) -> BodyPart {
+    match part {
+        .HeadLayer => .Head
+        .BodyLayer => .Body
+        .LeftArmLayer => .LeftArm
+        .RightArmLayer => .RightArm
+        .LeftLegLayer => .LeftLeg
+        .RightLegLayer => .RightLeg
+        _ => part
+    }
+}
+
+pub fn BodyPart.is_hat(part: BodyPart) -> bool { part is .HeadLayer }
+
+pub fn BodyPart.is_layer(part: BodyPart) -> bool {
+    part is .BodyLayer | .LeftArmLayer | .RightArmLayer | .LeftLegLayer | .RightLegLayer
+}
+
+pub fn BodyPart.is_arm(part: BodyPart) -> bool { part.base() is .LeftArm | .RightArm }
+
+pub fn BodyPart.is_leg(part: BodyPart) -> bool { part.base() is .LeftLeg | .RightLeg }
+
+pub fn BodyPart.label(part: BodyPart) -> str {
+    match part.base() {
+        .Head => "Head"
+        .Body => "Body"
+        .LeftArm => "Left Arm"
+        .RightArm => "Right Arm"
+        .LeftLeg => "Left Leg"
+        _ => "Right Leg"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Model { Steve, Alex }
+
+pub fn Model.is_slim(model: Model) -> bool { model is .Alex }
+
+@derive(Copy, Eq, Show)
+pub enum ArmorSlot { Helmet, Chestplate, Leggings, Boots }
+
+pub fn ArmorSlot.label(slot: ArmorSlot) -> str {
+    match slot {
+        .Helmet => "Helmet"
+        .Chestplate => "Chestplate"
+        .Leggings => "Leggings"
+        .Boots => "Boots"
+    }
+}
+
+pub fn ArmorSlot.texture(slot: ArmorSlot) -> Texture {
+    if slot is .Leggings { .Leggings } else { .Armor }
+}
+
+pub fn ArmorSlot.growth(slot: ArmorSlot) -> f32 {
+    if slot is .Leggings { 0.4 } else { 1.0 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Worn {
+    pub helmet: bool = false
+    pub chestplate: bool = false
+    pub leggings: bool = false
+    pub boots: bool = false
+}
+
+pub fn Worn.has(worn: Worn, slot: ArmorSlot) -> bool {
+    match slot {
+        .Helmet => worn.helmet
+        .Chestplate => worn.chestplate
+        .Leggings => worn.leggings
+        .Boots => worn.boots
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Texture {
+    Shadow
+    Cape
+    Skin
+    Armor
+    Leggings
+    DisplacedSkin
+    EmissiveDisplacedSkin
+    EmissiveSkin
+    EmissiveWings
+    Wings
+}
+
+pub fn Texture.key(texture: Texture) -> str {
+    match texture {
+        .Shadow => "Shadow"
+        .Cape => "Cape"
+        .Skin => "Skin"
+        .Armor => "armor_1"
+        .Leggings => "armor_2"
+        .DisplacedSkin => "ears_displaced_skin"
+        .EmissiveDisplacedSkin => "ears_emissive_displaced_skin"
+        .EmissiveSkin => "ears_emissive_skin"
+        .EmissiveWings => "ears_emissive_wings"
+        .Wings => "ears_wings"
+    }
+}
+
+pub fn Texture.is_emissive(texture: Texture) -> bool {
+    texture is .EmissiveDisplacedSkin | .EmissiveSkin | .EmissiveWings
+}
+
+pub fn Texture.size(texture: Texture) -> (u32, u32) {
+    match texture {
+        .Shadow => (128, 128)
+        .Cape => (64, 32)
+        .Wings | .EmissiveWings => (20, 16)
+        _ => (64, 64)
+    }
+}

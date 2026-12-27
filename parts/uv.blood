@@ -1,0 +1,127 @@
+namespace nmsr.parts
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: u32
+    pub y: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct FaceUv {
+    pub top_left: Point
+    pub top_right: Point
+    pub bottom_left: Point
+    pub bottom_right: Point
+}
+
+pub fn FaceUv.of(x: u32, y: u32, w: u32, h: u32) -> FaceUv {
+    FaceUv {
+        top_left: Point { x, y }
+        top_right: Point { x: x + w, y }
+        bottom_left: Point { x, y: y + h }
+        bottom_right: Point { x: x + w, y: y + h }
+    }
+}
+
+pub fn FaceUv.flip_vertical(uv: FaceUv) -> FaceUv {
+    FaceUv {
+        top_left: uv.bottom_left
+        top_right: uv.bottom_right
+        bottom_left: uv.top_left
+        bottom_right: uv.top_right
+    }
+}
+
+pub fn FaceUv.flip_horizontal(uv: FaceUv) -> FaceUv {
+    FaceUv {
+        top_left: uv.top_right
+        top_right: uv.top_left
+        bottom_left: uv.bottom_right
+        bottom_right: uv.bottom_left
+    }
+}
+
+pub fn FaceUv.rotate_cw(uv: FaceUv) -> FaceUv {
+    FaceUv {
+        top_left: uv.top_right
+        top_right: uv.bottom_right
+        bottom_left: uv.top_left
+        bottom_right: uv.bottom_left
+    }
+}
+
+@derive(Eq, Show)
+pub struct BoxUv {
+    pub north: FaceUv
+    pub south: FaceUv
+    pub east: FaceUv
+    pub west: FaceUv
+    pub up: FaceUv
+    pub down: FaceUv
+}
+
+pub fn BoxUv.of(x: u32, y: u32, size: [u32; 3]) -> BoxUv {
+    let w = size[0]
+    let h = size[1]
+    let d = size[2]
+    BoxUv {
+        north: FaceUv.of(x, y, w, h)
+        south: FaceUv.of(x + w + d, y, w, h)
+        east: FaceUv.of(x - d, y, d, h)
+        west: FaceUv.of(x + w, y, d, h)
+        up: FaceUv.of(x, y - d, w, d)
+        down: FaceUv.of(x + w, y - d, w, d)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Turn { None, Clockwise, CounterClockwise, UpsideDown }
+
+@derive(Copy, Eq, Show)
+pub enum Flip { None, Horizontal, Vertical, Both }
+
+pub fn Flip.mirrored(flip: Flip) -> Flip {
+    match flip {
+        .None => .Horizontal
+        .Horizontal => .None
+        .Vertical => .Both
+        .Both => .Vertical
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Face {
+    pub u: u32
+    pub v: u32
+    pub turn: Turn = .None
+    pub flip: Flip = .None
+}
+
+pub fn Face.at(u: u32, v: u32) -> Face { Face { u, v } }
+
+pub fn Face.turned(u: u32, v: u32, turn: Turn) -> Face { Face { u, v, turn } }
+
+pub fn Face.flipped(u: u32, v: u32, flip: Flip) -> Face { Face { u, v, flip } }
+
+pub fn Face.uv(face: Face, width: u32, height: u32, is_front: bool) -> FaceUv {
+    let is_sideways = face.turn is .Clockwise | .CounterClockwise
+    let flip = match face.flip {
+        .Horizontal if is_sideways => Flip.Vertical
+        .Vertical if is_sideways => Flip.Horizontal
+        same => same
+    }
+    if is_front { flip = flip.mirrored() }
+    let plain = if is_sideways { FaceUv.of(face.u, face.v, height, width) } else { FaceUv.of(face.u, face.v, width, height) }
+    let turned = match face.turn {
+        .None => plain
+        .Clockwise => plain.rotate_cw()
+        .CounterClockwise => plain.rotate_cw().rotate_cw().rotate_cw()
+        .UpsideDown => plain.flip_vertical()
+    }
+    match flip {
+        .None => turned
+        .Horizontal => turned.flip_horizontal()
+        .Vertical => turned.flip_vertical()
+        .Both => turned.flip_horizontal().flip_vertical()
+    }
+}

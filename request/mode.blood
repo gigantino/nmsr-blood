@@ -1,0 +1,127 @@
+namespace nmsr.request
+
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    Skin
+    Cape
+    Export
+    FullBody
+    BodyBust
+    FrontFull
+    FrontBust
+    Face
+    Head
+    FullBodyIso
+    HeadIso
+    Custom
+}
+
+pub const DRAWN_MODES: [Mode; 9] = [
+    .FullBody, .BodyBust, .FrontFull, .FrontBust, .Face, .Head, .FullBodyIso, .HeadIso, .Custom,
+]
+
+pub fn Mode.parse(name: str) -> Option<Mode> {
+    match name {
+        "skin" | "texture" => .Some(.Skin)
+        "cape" | "cloak" => .Some(.Cape)
+        "export" | "bbmodel" => .Some(.Export)
+        "fullbody" | "full" | "full_body" => .Some(.FullBody)
+        "bodybust" | "bust" | "body_bust" => .Some(.BodyBust)
+        "frontfull" | "front_full" => .Some(.FrontFull)
+        "frontbust" | "front" | "front_bust" => .Some(.FrontBust)
+        "face" => .Some(.Face)
+        "head" => .Some(.Head)
+        "full_body_iso" | "fullbodyiso" => .Some(.FullBodyIso)
+        "head_iso" | "headiso" => .Some(.HeadIso)
+        "custom" => .Some(.Custom)
+        _ => .None
+    }
+}
+
+pub fn Mode.is_isometric(mode: Mode) -> bool { mode is .FullBodyIso | .HeadIso | .FrontBust | .FrontFull | .Face }
+
+pub fn Mode.is_front(mode: Mode) -> bool { mode is .FrontBust | .FrontFull | .Face }
+
+pub fn Mode.is_bust(mode: Mode) -> bool { mode is .BodyBust | .FrontBust }
+
+pub fn Mode.is_head(mode: Mode) -> bool { mode is .Head | .Face | .HeadIso }
+
+pub fn Mode.is_square(mode: Mode) -> bool { mode.is_bust() || mode.is_head() }
+
+pub fn Mode.arm_degrees(mode: Mode) -> f32 {
+    if mode is .FullBody | .BodyBust | .Export { 10.0 } else { 0.0 }
+}
+
+priv const DEFAULT_WIDTH: u32 = 512
+priv const DEFAULT_HEIGHT: u32 = 869
+
+@derive(Copy)
+pub struct Bounds {
+    pub min: nmsr.render.Size
+    pub max: nmsr.render.Size
+}
+
+pub fn Mode.size(mode: Mode) -> nmsr.render.Size {
+    nmsr.render.Size { width: DEFAULT_WIDTH, height: if mode.is_square() { DEFAULT_WIDTH } else { DEFAULT_HEIGHT } }
+}
+
+pub fn Mode.bounds(mode: Mode) -> Bounds {
+    let usual = mode.size()
+    Bounds {
+        min: nmsr.render.Size { width: usual.width / 32, height: usual.height / 32 }
+        max: nmsr.render.Size { width: usual.width * 2, height: usual.height * 2 }
+    }
+}
+
+priv fn uncropped(mode: Mode) -> Mode {
+    match mode {
+        .BodyBust => .FullBody
+        .FrontBust => .FrontFull
+        _ => mode
+    }
+}
+
+priv fn turned(mode: Mode) -> (f32, f32) {
+    match mode {
+        .FrontBust | .FrontFull | .Face | .Custom => (0.0, 0.0)
+        .FullBodyIso | .HeadIso => (45.0, std.f32.atan(1.0 / std.f32.sqrt(2.0)) * (180.0 / std.f32.PI))
+        .Head => (25.0, 15.0)
+        _ => (20.0, 10.0)
+    }
+}
+
+priv fn lens(mode: Mode) -> nmsr.render.Lens {
+    if !mode.is_isometric() { return .Perspective(45.0) }
+    match mode {
+        .Face => .Orthographic(4.5)
+        .HeadIso => .Orthographic(7.5)
+        _ => .Orthographic(17.0)
+    }
+}
+
+pub fn Mode.camera(mode: Mode) -> nmsr.render.Camera {
+    let whole = uncropped(mode)
+    let (yaw, pitch) = turned(whole)
+    nmsr.render.Camera {
+        look_at: math.Vec3.new(0.0, if whole.is_head() { 28.0 } else { 16.5 }, 0.0)
+        distance: match whole {
+            .Head => 19.0
+            .Face | .HeadIso => 25.0
+            _ => 45.0
+        }
+        yaw
+        pitch
+        roll: 0.0
+        lens: lens(whole)
+        size: whole.size()
+    }
+}
+
+pub fn Mode.body_parts(mode: Mode) -> Vec<nmsr.parts.BodyPart> {
+    let parts: Vec<nmsr.parts.BodyPart> = []
+    for part in nmsr.parts.EVERY_PART {
+        let is_wanted = if mode.is_head() { part.base() is .Head } else { !(mode.is_bust() && part.is_leg()) }
+        if is_wanted { parts.push(part) }
+    }
+    parts
+}

@@ -1,0 +1,77 @@
+namespace nmsr.skin
+
+@derive(Copy)
+priv struct Limb {
+    to_x: u32
+    to_y: u32
+    from_x: u32
+    from_y: u32
+    h: u32
+}
+
+priv const MIRRORED_LIMBS: [Limb; 12] = [
+    Limb { to_x: 20, to_y: 48, from_x: 4, from_y: 16, h: 4 },
+    Limb { to_x: 24, to_y: 48, from_x: 8, from_y: 16, h: 4 },
+    Limb { to_x: 16, to_y: 52, from_x: 8, from_y: 20, h: 12 },
+    Limb { to_x: 20, to_y: 52, from_x: 4, from_y: 20, h: 12 },
+    Limb { to_x: 24, to_y: 52, from_x: 0, from_y: 20, h: 12 },
+    Limb { to_x: 28, to_y: 52, from_x: 12, from_y: 20, h: 12 },
+    Limb { to_x: 36, to_y: 48, from_x: 44, from_y: 16, h: 4 },
+    Limb { to_x: 40, to_y: 48, from_x: 48, from_y: 16, h: 4 },
+    Limb { to_x: 32, to_y: 52, from_x: 48, from_y: 20, h: 12 },
+    Limb { to_x: 36, to_y: 52, from_x: 44, from_y: 20, h: 12 },
+    Limb { to_x: 40, to_y: 52, from_x: 40, from_y: 20, h: 12 },
+    Limb { to_x: 44, to_y: 52, from_x: 52, from_y: 20, h: 12 },
+]
+
+priv const OVERLAYS: [Area; 6] = [
+    Area { x: 32, y: 0, w: 32, h: 32 },
+    Area { x: 0, y: 32, w: 16, h: 16 },
+    Area { x: 16, y: 32, w: 24, h: 16 },
+    Area { x: 40, y: 32, w: 16, h: 16 },
+    Area { x: 0, y: 48, w: 16, h: 16 },
+    Area { x: 48, y: 48, w: 16, h: 16 },
+]
+
+priv fn scaled(v: u32, scale: f32) -> u32 { (v.to_f32() * scale).to_u32() }
+
+priv fn mirror(mut img: image.Image, limb: Limb, scale: f32) {
+    let to_left = scaled(limb.to_x, scale)
+    let to_right = scaled(limb.to_x + 4, scale)
+    let to_top = scaled(limb.to_y, scale)
+    let from_left = scaled(limb.from_x, scale)
+    let from_top = scaled(limb.from_y, scale)
+    let w = std.num.min<u32>(to_right - to_left, scaled(limb.from_x + 4, scale) - from_left)
+    let h = std.num.min<u32>(scaled(limb.to_y + limb.h, scale) - to_top, scaled(limb.from_y + limb.h, scale) - from_top)
+    for y in 0..h {
+        for x in 0..w {
+            if argb_at(img, from_left + x, from_top + y) is .Some(argb) {
+                put(mut img, to_right - 1 - x, to_top + y, argb)
+            }
+        }
+    }
+}
+
+priv fn has_transparency(img: image.Image, area: Area, scale: f32) -> bool {
+    for y in scaled(area.y, scale)..scaled(area.y + area.h, scale) {
+        for x in scaled(area.x, scale)..scaled(area.x + area.w, scale) {
+            if argb_at(img, x, y) is .Some(argb) && (argb >> 24) < 128 { return true }
+        }
+    }
+    false
+}
+
+pub fn upgrade_legacy(move img: image.Image) -> image.Image {
+    if img.h.to_u64() * 2 != img.w.to_u64() { return img }
+    let scale = img.w.to_f32() / 64.0
+    let out = blank(img.w, img.h + scaled(32, scale))
+    paste(mut out, img, Area { x: 0, y: 0, w: img.w, h: img.h }, 0, 0)
+    for limb in MIRRORED_LIMBS { mirror(mut out, limb, scale) }
+    for area in OVERLAYS {
+        if has_transparency(out, area, scale) { continue }
+        for y in area.y..area.y + area.h {
+            for x in area.x..area.x + area.w { set_alpha(mut out, x, y, 0) }
+        }
+    }
+    out
+}

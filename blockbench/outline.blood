@@ -1,0 +1,65 @@
+namespace nmsr.blockbench
+
+priv const DEEPEST_WITH_PIVOT: u64 = 2
+
+priv struct Group {
+    path: str
+    name: str
+    pivot: math.Vec3
+    groups: Vec<u64>
+    parts: Vec<u64>
+}
+
+priv fn new_group(path: str, name: str) -> Group {
+    Group { path: path.clone(), name: name.clone(), pivot: math.Vec3.ZERO, groups: [], parts: [] }
+}
+
+priv fn enter(mut groups: Vec<Group>, parent: u64, name: str) -> u64 {
+    for at in groups[parent].groups {
+        if groups[at].name == name { return at }
+    }
+    let at = groups.len()
+    groups.push(new_group("${groups[parent].path}/$name", name))
+    groups[parent].groups.push(at)
+    at
+}
+
+priv fn pivot_of(part: nmsr.parts.Part) -> math.Vec3 { part.pivot ?? part.transform.translation }
+
+priv fn group_up(mut parts: Vec<nmsr.parts.Part>) -> Vec<Group> {
+    let groups: Vec<Group> = [new_group("", "")]
+    let order: Vec<u64> = Vec.from_fn(parts.len(), { i => i })
+    order.sort_by { a, b => parts[a].groups.len().cmp(parts[b].groups.len()) }
+    for i in order {
+        let path = parts[i].groups.clone()
+        let at = 0u64
+        let outer_pivot = math.Vec3.ZERO
+        for depth in 0..path.len() {
+            at = enter(mut groups, at, path[depth])
+            if depth == 0 { outer_pivot = groups[at].pivot }
+        }
+        let is_group = parts[i].shape is .Group { .. }
+        if at != 0 && !is_group && groups[at].pivot == math.Vec3.ZERO && path.len() <= DEEPEST_WITH_PIVOT {
+            groups[at].pivot = pivot_of(parts[i])
+        }
+        if path.len() > 1 { parts[i].pivot = .Some(outer_pivot) }
+        groups[at].parts.push(i)
+    }
+    groups
+}
+
+priv fn children_of(groups: Vec<Group>, at: u64, parts: Vec<nmsr.parts.Part>) -> Vec<Node> {
+    let nodes: Vec<Node> = []
+    for i in groups[at].parts { nodes.push(Node { text: std.json.encode(part_id(parts, i)) }) }
+    for i in groups[at].groups {
+        let folder = Folder {
+            name: groups[i].name.clone()
+            uuid: id_of("group ${groups[i].path}")
+            origin: list(groups[i].pivot)
+            rotation: list(math.Vec3.ZERO)
+            children: children_of(groups, i, parts)
+        }
+        nodes.push(Node { text: std.json.encode(folder) })
+    }
+    nodes
+}

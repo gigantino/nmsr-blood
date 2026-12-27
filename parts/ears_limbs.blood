@@ -1,0 +1,175 @@
+namespace nmsr.parts
+
+@derive(Copy)
+priv struct Leg {
+    u: u32
+    v: u32
+    grow: f32
+    is_bent: bool
+    is_mended: bool
+    is_bottom: bool
+    side: view str
+}
+
+priv fn draw_legs(mut b: Builder, context: Context, ears: nmsr.ears.Features, body: BodyPart) {
+    let is_full = ears.leg_mode is .DigitigradeFull
+    let is_bent = !context.worn.leggings
+    let side = if body.base() is .LeftLeg { "Left" } else { "Right" }
+    let grow: f32 = if body.is_layer() { 0.25 } else { 0.0 }
+    let corner = match body {
+        .LeftLeg => Point { x: 16, y: 48 }
+        .LeftLegLayer => Point { x: 0, y: 48 }
+        .RightLeg => Point { x: 0, y: 16 }
+        _ => Point { x: 0, y: 32 }
+    }
+    let leg = Leg { u: corner.x, v: corner.y, grow, is_bent, is_mended: !is_full, is_bottom: true, side }
+    let layer = if body.is_layer() { "Layer" } else { "" }
+    b.stack_mesh("Digitigrade Leg ${side}Leg$layer") { m =>
+        m.stack_texture(.DisplacedSkin) { t =>
+            t.anchor(body)
+            if is_full && is_bent { t.translate(0.0, 0.0, -0.5) }
+            if is_full { half_leg(mut t, Leg { is_bottom: false, is_mended: true, ..leg }) }
+            half_leg(mut t, leg)
+        }
+    }
+}
+
+priv fn half_leg(mut b: Builder, leg: Leg) {
+    let twice = leg.grow * 2.0
+    let skew: f32 = if leg.is_bent { 1.0 } else { 0.0 }
+    let section = if leg.is_bottom { "Bottom" } else { "Top" }
+    let label = "Digitigrade ${leg.side} Leg $section"
+    b.stack { l =>
+        l.translate(2.0, -6.0, 2.0)
+        if leg.grow > 0.0 { l.translate(0.0, -twice, 0.0) }
+        l.scale((4.0 + twice) / 4.0, (12.0 + twice) / 12.0, (4.0 + twice) / 4.0)
+        l.translate(-2.0, 6.0, -2.0)
+        l.stack { s =>
+            s.translate(0.0, if leg.is_bottom { 0.0 } else { 6.0 }, 0.0)
+            leg_side(mut s, leg, "$label Front", 4, 6, math.Vec3.new(0.0, 0.0, skew))
+            turn_corner(mut s)
+            leg_side(mut s, leg, "$label Right", 0, 6, math.Vec3.new(skew, 0.0, 0.0))
+            turn_corner(mut s)
+            leg_side(mut s, leg, "$label Back", 12, 5, math.Vec3.new(0.0, 0.0, -skew))
+            turn_corner(mut s)
+            leg_side(mut s, leg, "$label Left", 8, 6, math.Vec3.new(-skew, 0.0, 0.0))
+        }
+        l.stack { s => leg_caps(mut s, leg, label, skew) }
+    }
+}
+
+priv fn turn_corner(mut b: Builder) {
+    b.rotate(0.0, -90.0, 0.0)
+    b.translate(0.0, 0.0, -4.0)
+}
+
+priv fn leg_caps(mut b: Builder, leg: Leg, label: view str, skew: f32) {
+    b.rotate(-90.0, 0.0, 0.0)
+    b.translate(0.0, -4.0, 0.0)
+    if !leg.is_bottom {
+        b.translate(0.0, -skew, 12.0)
+        b.back("$label Top", 4, 4, Face.flipped(leg.u + 4, leg.v, .Vertical))
+        return
+    }
+    b.translate(0.0, skew, 0.0)
+    b.front("$label Bottom", 4, 4, Face.flipped(leg.u + 8, leg.v, .Vertical))
+    if leg.is_bent && leg.is_mended {
+        b.translate(0.0, 2.0, 6.0)
+        b.front("$label Front Fill", 4, 1, Face.at(leg.u + 4, leg.v + 10))
+        b.translate(0.0, -4.0, 0.0)
+        b.back("$label Back Fill", 4, 1, Face.at(leg.u + 12, leg.v + 10))
+    }
+}
+
+priv fn leg_side(mut b: Builder, leg: Leg, label: view str, du: u32, mend: u32, skew: math.Vec3) {
+    let u = leg.u + du
+    let v = leg.v + (if leg.is_bottom { 10u32 } else { 4u32 })
+    if leg.is_bent && !leg.is_mended && leg.is_bottom {
+        b.skewed(label, 4, 4, skew, Face.at(u, v + 2))
+    } else {
+        b.skewed(label, 4, 6, skew, Face.at(u, v))
+    }
+    if leg.is_bent && leg.is_mended && !leg.is_bottom {
+        b.stack { s =>
+            s.translate(0.0, -2.0, 0.0)
+            s.skewed(label, 4, 2, skew.neg(), Face.at(u, v + mend))
+        }
+    }
+}
+
+priv fn draw_protrusions(mut b: Builder, context: Context, ears: nmsr.ears.Features, body: BodyPart) {
+    if ears.protrusions.has_claws() { draw_claw(mut b, context, ears.leg_mode, body) }
+    if !(body is .Head) { return }
+    match ears.protrusions {
+        .Horn | .ClawsAndHorn => draw_horn(mut b)
+        .Halo | .ClawsAndHalo => draw_halo(mut b, false)
+        .DoubleHalo | .ClawsAndDoubleHalo => draw_halo(mut b, true)
+        _ => ()
+    }
+}
+
+priv fn draw_claw(mut b: Builder, context: Context, legs: nmsr.ears.LegMode, body: BodyPart) {
+    match body {
+        .LeftLeg if !context.worn.boots => foot_claw(mut b, "Claw Left Leg", body, legs, Face.flipped(16, 48, .Horizontal))
+        .RightLeg if !context.worn.boots => foot_claw(mut b, "Claw Right Leg", body, legs, Face.flipped(0, 16, .Horizontal))
+        .LeftArm => b.stack { s =>
+            s.anchor(.LeftArm)
+            s.translate(0.0, -4.0, 0.0)
+            s.rotate(0.0, -90.0, 0.0)
+            s.mirrored("Claw Left Arm", 4, 4, Face.turned(44, 48, .UpsideDown))
+        }
+        .RightArm => b.stack { s =>
+            s.anchor(.RightArm)
+            s.translate(if context.model.is_slim() { 3.0 } else { 4.0 }, -4.0, 4.0)
+            s.rotate(0.0, 90.0, 0.0)
+            s.mirrored("Claw Right Arm", 4, 4, Face.turned(52, 16, .UpsideDown))
+        }
+        _ => ()
+    }
+}
+
+priv fn foot_claw(mut b: Builder, name: view str, body: BodyPart, legs: nmsr.ears.LegMode, face: Face) {
+    let forward: f32 = match legs {
+        .DigitigradeFull => -1.5
+        .DigitigradePartial => -1.0
+        .Plantigrade => 0.0
+    }
+    b.stack { s =>
+        s.anchor(body)
+        s.translate(0.0, 0.0, forward)
+        s.rotate(-90.0, 0.0, 0.0)
+        s.mirrored(name, 4, 4, face)
+    }
+}
+
+priv const HORN_FACE: Face = Face { u: 56, v: 0, flip: .Horizontal }
+
+priv fn draw_horn(mut b: Builder) {
+    b.stack { s =>
+        s.anchor(.Head)
+        s.rotate(0.0, 180.0, 0.0)
+        s.translate(-8.0, 8.0, 0.0)
+        s.rotate(25.0, 0.0, 0.0)
+        s.mirrored("Horn", 8, 8, HORN_FACE)
+    }
+}
+
+priv fn draw_halo(mut b: Builder, is_double: bool) {
+    b.stack { s =>
+        s.translate(0.0, 4.0, 8.0)
+        s.anchor(.Head)
+        s.rotate(0.0, 180.0, 0.0)
+        s.translate(-8.0, if is_double { 6.0 } else { 8.0 }, 0.0)
+        s.rotate(90.0, 0.0, 0.0)
+        if !is_double {
+            s.mirrored("Halo", 8, 8, HORN_FACE)
+            return
+        }
+        for _ in 0..2 {
+            s.translate(4.0, 4.0, 0.0)
+            s.rotate(0.0, 0.0, -45.0)
+            s.translate(-4.0, -4.0, -2.0)
+            s.mirrored("Double Halo", 8, 8, HORN_FACE)
+        }
+    }
+}

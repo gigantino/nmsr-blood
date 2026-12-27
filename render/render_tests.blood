@@ -1,0 +1,89 @@
+namespace nmsr.render
+
+priv const RED_GLASS: u32 = 0x80FF0000
+priv const BLUE: u32 = 0xFF0000FF
+
+priv fn filled(w: u32, h: u32, argb: u32) -> image.Image {
+    let img = nmsr.skin.blank(w, h)
+    for y in 0..h {
+        for x in 0..w { nmsr.skin.put(mut img, x, y, argb) }
+    }
+    img
+}
+
+priv fn pane(texture: nmsr.parts.Texture, z: f32) -> nmsr.parts.Part {
+    let (w, h) = texture.size()
+    pane_showing(texture, z, w, h)
+}
+
+priv fn pane_showing(texture: nmsr.parts.Texture, z: f32, w: u32, h: u32) -> nmsr.parts.Part {
+    nmsr.parts.Part.quad(
+        texture,
+        "Pane",
+        math.Vec3.new(-2.0, -2.0, z),
+        math.Vec3.new(4.0, 4.0, 0.0),
+        nmsr.parts.FaceUv.of(0, 0, w, h),
+        math.Vec3.new(0.0, 0.0, -1.0),
+    )
+}
+
+priv fn view(parts: Vec<nmsr.parts.Part>, roll: f32, samples: u32) -> image.Image fails { Error } {
+    let textures: Map<nmsr.parts.Texture, image.Image> = Map.new()
+    textures.insert(.Skin, filled(64, 64, RED_GLASS))
+    textures.insert(.Cape, filled(64, 32, BLUE))
+    let blue_then_red = filled(64, 64, BLUE)
+    nmsr.skin.paste(mut blue_then_red, filled(32, 64, RED_GLASS), nmsr.skin.Area { x: 0, y: 0, w: 32, h: 64 }, 32, 0)
+    textures.insert(.Armor, blue_then_red)
+    let size = Size { width: 16, height: 16 }
+    draw(Scene {
+        parts: parts.clone()
+        textures
+        camera: Camera { look_at: math.Vec3.ZERO, distance: 10.0, yaw: 0.0, pitch: 0.0, roll, lens: .Orthographic(4.0), size }
+        sun: FLAT_LIGHT
+        size
+        samples
+    })?
+}
+
+priv fn has_soft_edges(img: image.Image) -> bool {
+    for i in 0..256 {
+        let alpha = img.pixels[i * 4 + 3]
+        if alpha != 0 && alpha != 255 { return true }
+    }
+    false
+}
+
+test "a pane covers exactly its own pixels" {
+    let img = view([pane(.Cape, 0.0)], 0.0, 4)?
+    for y in 0u32..16 {
+        for x in 0u32..16 {
+            let is_inside = x >= 4 && x < 12 && y >= 4 && y < 12
+            assert nmsr.skin.argb_at(img, x, y) == .Some(if is_inside { BLUE } else { 0 })
+        }
+    }
+}
+
+test "glass shows what is behind it, and a solid pane hides it" {
+    assert nmsr.skin.argb_at(view([pane(.Skin, -1.0), pane(.Cape, 1.0)], 0.0, 1)?, 8, 8) == .Some(0xFF80007F)
+    assert nmsr.skin.argb_at(view([pane(.Skin, 1.0), pane(.Cape, -1.0)], 0.0, 1)?, 8, 8) == .Some(BLUE)
+}
+
+test "more samples soften slanted edges" {
+    assert !has_soft_edges(view([pane(.Cape, 0.0)], 30.0, 1)?)
+    assert has_soft_edges(view([pane(.Cape, 0.0)], 30.0, 4)?)
+}
+
+test "slanted edges keep to their own piece of the picture" {
+    let half = pane_showing(.Armor, 0.0, 32, 64)
+    let img = view([half], 30.0, 4)?
+    for i in 0..256 { assert img.pixels[i * 4] == 0 }
+    assert has_soft_edges(img)
+}
+
+test "a part without its picture is refused" {
+    let reason = try {
+        let _ = view([pane(.Wings, 0.0)], 0.0, 1)?
+        "drawn"
+    } catch { e => e.text() }
+    assert reason == "Scene context texture not set: ears_wings"
+}

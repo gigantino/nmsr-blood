@@ -1,0 +1,243 @@
+namespace nmsr.settings
+
+@derive(Copy, Eq)
+pub enum Keep {
+    For { time: std.time.Duration }
+    Forever
+}
+
+pub struct Kept { pub entry: str, pub keep: Keep }
+
+pub struct Server {
+    pub address: str = "0.0.0.0"
+    pub port: u16 = 8080
+    pub static_files: Option<str> = .None
+}
+
+pub struct Caching {
+    pub cleanup_every: std.time.Duration
+    pub players_for: std.time.Duration
+    pub names_for: std.time.Duration
+    pub textures_for: std.time.Duration
+    pub kept: Vec<Kept>
+}
+
+pub fn Caching.keep(rules: Caching, entry: str, usual: std.time.Duration) -> Keep {
+    for kept in rules.kept {
+        if kept.entry == entry { return kept.keep }
+    }
+    .For(usual)
+}
+
+pub struct Mojang {
+    pub session_server: str = "https://sessionserver.mojang.com"
+    pub textures_server: str = "https://textures.minecraft.net"
+    pub names_server: str = "https://api.mojang.com"
+    pub bedrock_server: str = "https://api.geysermc.org"
+    pub requests_per_second: u64 = 10
+    pub names_per_second: u64 = 10
+    pub timeout_seconds: u64 = 300
+    pub retries: u64 = 5
+    pub falls_back: bool = true
+    pub has_official_defaults: bool = true
+    pub allows_offline: bool = false
+    pub is_dashless: bool = false
+    pub skin_url: str = "{textures_server}/texture/{texture_id}"
+    pub contact: str = ""
+}
+
+pub struct Settings {
+    pub server: Server
+    pub caching: Caching
+    pub mojang: Mojang
+    pub samples: u32
+    pub limits: nmsr.request.Limits
+    pub notes: Vec<str>
+}
+
+pub struct Error { pub text: str }
+
+priv const DEFAULT_SAMPLES: u32 = 4
+
+priv struct Section {
+    name: str
+    table: toml.Value
+}
+
+priv fn section(doc: toml.Value, name: str) -> Section {
+    Section { name: name.clone(), table: doc.get_table(name) ?? toml.Value.Table { entries: [] } }
+}
+
+priv fn from_env(s: Section, key: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var(std.text.upper("nmsr_${s.name}_$key"))
+}
+
+priv fn wrong(s: Section, key: str, expected: str) -> Error { Error { text: "[${s.name}] $key should be $expected" } }
+
+priv fn text(s: Section, key: str) -> Option<str> needs { std.sys.Env } fails { Error } {
+    if from_env(s, key) is .Some(value) { return .Some(value) }
+    match s.table.get(key) {
+        .Some(.Str(v)) => .Some(v)
+        .Some(_) => fail wrong(s, key, "text in quotes")
+        .None => .None
+    }
+}
+
+priv fn whole(s: Section, key: str, most: u64) -> Option<u64> needs { std.sys.Env } fails { Error } {
+    let expected = "a whole number up to $most"
+    let value = if from_env(s, key) is .Some(raw) {
+        std.num.parse_u64(raw) catch { _ => fail wrong(s, key, expected) }
+    } else {
+        match s.table.get(key) {
+            .Some(.Int(v)) if v >= 0 => v.to_u64()
+            .Some(_) => fail wrong(s, key, expected)
+            .None => return .None
+        }
+    }
+    if value > most { fail wrong(s, key, expected) }
+    .Some(value)
+}
+
+priv fn flag(s: Section, key: str) -> Option<bool> needs { std.sys.Env } fails { Error } {
+    if from_env(s, key) is .Some(raw) {
+        return .Some(std.num.parse_bool(raw) catch { _ => fail wrong(s, key, "true or false") })
+    }
+    match s.table.get(key) {
+        .Some(.Bool(v)) => .Some(v)
+        .Some(_) => fail wrong(s, key, "true or false")
+        .None => .None
+    }
+}
+
+priv fn time(s: Section, key: str, usual: str) -> std.time.Duration needs { std.sys.Env } fails { Error } {
+    let raw = text(s, key)? ?? usual.clone()
+    parse_duration(raw) ?? fail wrong(s, key, "a duration such as \"15m\" or \"2 days\"")
+}
+
+priv fn list(s: Section, key: str) -> Vec<str> needs { std.sys.Env } fails { Error } {
+    let out: Vec<str> = []
+    if from_env(s, key) is .Some(raw) {
+        for part in raw.split(",") {
+            if !part.trim().is_empty() { out.push(part.trim()) }
+        }
+        return out
+    }
+    match s.table.get(key) {
+        .Some(.Array(items)) => {
+            for item in items {
+                match item {
+                    .Str(v) => out.push(v.clone())
+                    _ => fail wrong(s, key, "a list of texts")
+                }
+            }
+        }
+        .Some(_) => fail wrong(s, key, "a list of texts")
+        .None => {}
+    }
+    out
+}
+
+priv fn server_url(s: Section, key: str, usual: str) -> str needs { std.sys.Env } fails { Error } {
+    let url = text(s, key)? ?? usual.clone()
+    let end = url.len()
+    while end > 0 && url[..end].ends_with("/") { end = end - 1 }
+    url[..end].clone()
+}
+
+priv fn read_server(s: Section) -> Server needs { std.sys.Env } fails { Error } {
+    let usual = Server {}
+    Server {
+        address: text(s, "address")? ?? usual.address
+        port: (whole(s, "port", 65535)? ?? usual.port.to_u64()).to_u16()
+        static_files: text(s, "static_files_directory")?.filter({ path => !path.is_empty() })
+    }
+}
+
+priv fn read_kept(s: Section) -> Vec<Kept> fails { Error } {
+    let kept: Vec<Kept> = []
+    let .Some(.Table(entries)) = s.table.get("cache_biases") else { return kept }
+    for item in entries {
+        let entry = nmsr.request.Entry.parse(item.key) catch { e => fail Error { text: "[caching.cache_biases] ${e.text()}" } }
+        let .Str(value) = item.value else { fail wrong(s, item.key, "a duration in quotes") }
+        let keep = if value == "CacheIndefinitely" {
+            Keep.Forever
+        } else {
+            Keep.For(parse_duration(value) ?? fail wrong(s, item.key, "a duration or \"CacheIndefinitely\""))
+        }
+        kept.push(Kept { entry: entry.text(), keep })
+    }
+    kept
+}
+
+priv fn read_caching(s: Section) -> Caching needs { std.sys.Env } fails { Error } {
+    Caching {
+        cleanup_every: time(s, "cleanup_interval", "1h")?
+        players_for: time(s, "resolve_cache_duration", "15h")?
+        names_for: time(s, "username_cache_duration", "1h")?
+        textures_for: time(s, "texture_cache_duration", "48h")?
+        kept: read_kept(s)?
+    }
+}
+
+priv fn read_mojang(s: Section) -> Mojang needs { std.sys.Env } fails { Error } {
+    let usual = Mojang {}
+    let rate = std.num.max<u64>(whole(s, "session_server_rate_limit", 1000000)? ?? usual.requests_per_second, 1)
+    Mojang {
+        session_server: server_url(s, "session_server", usual.session_server)?
+        textures_server: server_url(s, "textures_server", usual.textures_server)?
+        names_server: server_url(s, "mojang_api_server", usual.names_server)?
+        bedrock_server: server_url(s, "geysermc_api_server", usual.bedrock_server)?
+        requests_per_second: rate
+        names_per_second: std.num.max<u64>(whole(s, "username_resolve_rate_limit", 1000000)? ?? rate, 1)
+        timeout_seconds: std.num.max<u64>(whole(s, "session_server_timeout", 3600)? ?? usual.timeout_seconds, 1)
+        retries: whole(s, "session_server_retries", 100)? ?? usual.retries
+        falls_back: flag(s, "use_default_skins_when_missing")? ?? usual.falls_back
+        has_official_defaults: flag(s, "default_skins_use_official_textures_server")? ?? usual.has_official_defaults
+        allows_offline: flag(s, "allow_offline_mode_uuids")? ?? usual.allows_offline
+        is_dashless: flag(s, "use_dashless_uuids")? ?? usual.is_dashless
+        skin_url: text(s, "textures_server_skin_url_template")? ?? usual.skin_url
+        contact: text(s, "contact_info")? ?? usual.contact
+    }
+}
+
+priv fn read_limits(s: Section) -> nmsr.request.Limits needs { std.sys.Env } fails { Error } {
+    let limits = nmsr.request.Limits {}
+    for name in list(s, "disabled_modes")? {
+        limits.modes.push(nmsr.request.Mode.parse(name) ?? fail wrong(s, "disabled_modes", "a list of modes, and \"$name\" is not one"))
+    }
+    for name in list(s, "disabled_features")? {
+        limits.features.add(nmsr.request.Feature.parse(name) ?? fail wrong(s, "disabled_features", "a list of features, and \"$name\" is not one"))
+    }
+    limits.has_armor = !(flag(s, "disable_armor_rendering")? ?? false)
+    limits
+}
+
+priv fn read_samples(s: Section, mut notes: Vec<str>) -> u32 needs { std.sys.Env } fails { Error } {
+    let asked = whole(s, "sample_count", 16)?
+    let samples = (asked ?? DEFAULT_SAMPLES.to_u64()).to_u32()
+    if !(samples is 1 | 2 | 4 | 8 | 16) { fail wrong(s, "sample_count", "1, 2, 4, 8 or 16") }
+    if (flag(s, "use_smaa")? ?? false) && samples < DEFAULT_SAMPLES {
+        notes.push("use_smaa is not available here, so edges are smoothed with $DEFAULT_SAMPLES samples instead")
+        return DEFAULT_SAMPLES
+    }
+    samples
+}
+
+pub fn read(config: str) -> Settings needs { std.sys.Env } fails { Error } {
+    let doc = toml.parse(config) catch { e => fail Error { text: "config.toml, line ${e.line}: ${e.msg}" } }
+    let notes: Vec<str> = []
+    if doc.get_table("tracing") is .Some(_) { notes.push("[tracing] is ignored: exporting traces is not supported") }
+    let mojang = section(doc, "mojank")
+    if !list(mojang, "outgoing_addresses")?.is_empty() {
+        notes.push("[mojank] outgoing_addresses is ignored: requests leave from the default address")
+    }
+    let samples = read_samples(section(doc, "rendering"), mut notes)?
+    Settings {
+        server: read_server(section(doc, "server"))?
+        caching: read_caching(section(doc, "caching"))?
+        mojang: read_mojang(mojang)?
+        samples
+        limits: read_limits(section(doc, "features"))?
+        notes
+    }
+}

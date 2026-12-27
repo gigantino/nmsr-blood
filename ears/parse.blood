@@ -1,0 +1,236 @@
+namespace nmsr.ears
+
+priv const BINARY_MAGIC: u32 = 0xFFEA_2501
+
+@derive(Copy, Eq)
+priv enum Dye { Unknown, Blue, Green, Red, Purple, Cyan, Orange, Pink, Violet, White, Gray }
+
+priv fn dye_of(argb: u32) -> Dye {
+    match argb & 0x00FF_FFFF {
+        0x3F23D8 => .Blue
+        0x23D848 => .Green
+        0xD82350 => .Red
+        0xB923D8 => .Purple
+        0x23D8C6 => .Cyan
+        0xD87823 => .Orange
+        0xD823B7 => .Pink
+        0xD823FF => .Violet
+        0xFEFDF2 => .White
+        0x5E605A => .Gray
+        _ => .Unknown
+    }
+}
+
+priv fn magic(img: image.Image, index: u32) -> u32 fails { Error } {
+    match nmsr.skin.argb_at(img, index % 4, 32 + index / 4) {
+        .Some(argb) => argb
+        .None => fail Error.MissingMagicPixel(index)
+    }
+}
+
+pub fn parse(img: image.Image) -> Option<Features> fails { Error } {
+    let .Some(first) = nmsr.skin.argb_at(img, 0, 32) else { return .None }
+    if dye_of(first) == Dye.Blue { return .Some(parse_painted(img)?) }
+    if first == BINARY_MAGIC { return .Some(parse_binary(img)?) }
+    .None
+}
+
+priv fn parse_painted(img: image.Image) -> Features fails { Error } {
+    let ear_mode: EarMode = match dye_of(magic(img, 1)?) {
+        .Blue => .Above
+        .Green => .Sides
+        .Purple => .Behind
+        .Cyan => .Around
+        .Orange => .Floppy
+        .Pink => .Cross
+        .Violet => .Out
+        .White => .Tall
+        .Gray => .TallCross
+        _ => .None
+    }
+    let ear_anchor: EarAnchor = match dye_of(magic(img, 2)?) {
+        _ if ear_mode is .None | .Behind => .Center
+        .Green => .Front
+        .Red => .Back
+        _ => .Center
+    }
+    let protrusions: Protrusions = match dye_of(magic(img, 3)?) {
+        .Green => .Claws
+        .Purple => .Horn
+        .Cyan => .ClawsAndHorn
+        .White => .Halo
+        .Gray => .DoubleHalo
+        .Violet => .ClawsAndHalo
+        .Pink => .ClawsAndDoubleHalo
+        _ => .None
+    }
+    let leg_mode: LegMode = match dye_of(magic(img, 11)?) {
+        .Green => .DigitigradePartial
+        .Pink => .DigitigradeFull
+        _ => .Plantigrade
+    }
+    let etc = magic(img, 7)?
+    let etc_set = dye_of(etc) != Dye.Blue
+    let chest = std.f32.clamp(((etc >> 16) & 0xFF).to_f32() / 128.0, 0.0, 1.0)
+    Features {
+        ear_mode
+        ear_anchor
+        tail: painted_tail(img)?
+        snout: painted_snout(img, etc)?
+        wing: painted_wing(img)?
+        protrusions
+        leg_mode
+        chest_size: if etc_set { chest } else { 0.0 }
+        cape: etc_set && (etc & 16) != 0
+        emissive: magic(img, 10)? == 0xFFD8_7823
+    }
+}
+
+priv fn painted_wing(img: image.Image) -> Option<Wing> fails { Error } {
+    let mode: WingMode = match dye_of(magic(img, 8)?) {
+        .Pink => .SymmetricDual
+        .Green => .SymmetricSingle
+        .Cyan => .AsymmetricL
+        .Orange => .AsymmetricR
+        .Purple => .AsymmetricDual
+        .Violet => .Flat
+        _ => return .None
+    }
+    let animation: WingAnimation = match dye_of(magic(img, 9)?) {
+        .Red => .None
+        .Green => .NoFlight
+        .Pink => .FlightOnly
+        _ => .Normal
+    }
+    .Some(Wing { mode, animation })
+}
+
+priv fn painted_snout(img: image.Image, etc: u32) -> Option<Snout> fails { Error } {
+    let packed = magic(img, 6)?
+    if dye_of(packed) == Dye.Blue { return .None }
+    let height = (packed >> 8).to_u8()
+    let room = std.u8.wrapping_sub(8, height)
+    let snout = Snout {
+        offset: std.num.min<u8>((etc >> 8).to_u8(), room)
+        width: std.num.min<u8>((packed >> 16).to_u8(), 7)
+        height: std.num.min<u8>(height, 4)
+        depth: std.num.min<u8>(packed.to_u8(), 8)
+    }
+    if snout.width == 0 && snout.height == 0 && snout.depth == 0 { return .None }
+    .Some(snout)
+}
+
+priv fn unit_of(byte: u32) -> f32 {
+    if byte == 0 { return 0.0 }
+    let centred = byte.to_i32() - 128
+    let shifted = if centred < 0 { centred - 1 } else { centred + 1 }
+    shifted.to_f32() / 128.0
+}
+
+priv fn painted_tail(img: image.Image) -> Option<Tail> fails { Error } {
+    let mode: TailMode = match dye_of(magic(img, 4)?) {
+        .Blue => .Down
+        .Green => .Back
+        .Purple => .Up
+        .Orange => .Vertical
+        .Pink => .Cross
+        .Violet => .CrossOverlap
+        .White => .Star
+        .Gray => .StarOverlap
+        _ => return .None
+    }
+    let tail = Tail { mode }
+    let packed = magic(img, 5)?
+    if dye_of(packed) != Dye.Blue {
+        tail.bends = [
+            unit_of(255 - (packed >> 24)) * 90.0,
+            unit_of((packed >> 16) & 0xFF) * 90.0,
+            unit_of((packed >> 8) & 0xFF) * 90.0,
+            unit_of(packed & 0xFF) * 90.0,
+        ]
+        tail.segments = 1
+        for i in 1..4 {
+            if tail.bends[i] != 0.0 { tail.segments += 1 }
+        }
+    }
+    let flags = magic(img, 12)?
+    if dye_of(flags) != Dye.Blue {
+        tail.animate = (flags & 1) != 0
+        tail.swap_jacket = (flags & 2) != 0
+    }
+    .Some(tail)
+}
+
+priv const EAR_MODES: [EarMode; 10] = [.None, .Above, .Sides, .Behind, .Around, .Floppy, .Cross, .Out, .Tall, .TallCross]
+priv const EAR_ANCHORS: [EarAnchor; 3] = [.Center, .Front, .Back]
+priv const PROTRUSIONS: [Protrusions; 8] = [.None, .Horn, .Claws, .ClawsAndHorn, .Halo, .DoubleHalo, .ClawsAndHalo, .ClawsAndDoubleHalo]
+priv const TAIL_MODES: [TailMode; 9] = [.None, .Down, .Back, .Up, .Vertical, .Cross, .CrossOverlap, .Star, .StarOverlap]
+priv const WING_MODES: [WingMode; 7] = [.None, .SymmetricDual, .SymmetricSingle, .AsymmetricL, .AsymmetricR, .AsymmetricDual, .Flat]
+priv const WING_ANIMATIONS: [WingAnimation; 4] = [.Normal, .None, .NoFlight, .FlightOnly]
+priv const LEG_MODES: [LegMode; 3] = [.Plantigrade, .DigitigradePartial, .DigitigradeFull]
+
+priv fn pick<T: std.Copy>(options: [T], index: u32, fallback: T) -> T {
+    if index < options.len() { options[index] } else { fallback }
+}
+
+priv fn parse_binary(img: image.Image) -> Features fails { Error } {
+    let data: Vec<u8> = Vec.with_capacity(45)
+    for i in 1u32..16 {
+        let x = i % 4
+        let y = i / 4
+        let .Some(argb) = nmsr.skin.argb_at(img, x, 32 + y) else { fail Error.MissingPixel { x, y } }
+        data.push((argb >> 16).to_u8())
+        data.push((argb >> 8).to_u8())
+        data.push(argb.to_u8())
+    }
+    let bits = Bits { data }
+    let version = take_bits(mut bits, 8)?
+    let out = Features {}
+
+    let ears = take_bits(mut bits, 6)?
+    if ears != 0 {
+        out.ear_mode = pick(EAR_MODES, (ears - 1) / 3 + 1, EarMode.None)
+        out.ear_anchor = pick(EAR_ANCHORS, (ears - 1) % 3, EarAnchor.Center)
+    }
+    let protrusions = take_bits(mut bits, 2)?
+    let tail = take_bits(mut bits, 3)?
+    let segments: u32 = 0
+    let bends: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if tail != 0 {
+        segments = take_bits(mut bits, 2)? + 1
+        for i in 0..segments { bends[i] = take_signed_unit(mut bits, 6)? * 90.0 }
+    }
+
+    let width = take_bits(mut bits, 3)?
+    if width > 0 {
+        let height = take_bits(mut bits, 2)? + 1
+        let depth = take_bits(mut bits, 3)? + 1
+        let offset = take_bits(mut bits, 3)?
+        out.snout = .Some(Snout { offset: offset.to_u8(), width: width.to_u8(), height: height.to_u8(), depth: depth.to_u8() })
+    }
+    out.chest_size = take_bits(mut bits, 5)?.to_f32() / 31.0
+
+    let wing = pick(WING_MODES, take_bits(mut bits, 3)?, WingMode.None)
+    let animation: WingAnimation = if wing != WingMode.None && take_bits(mut bits, 1)? == 1 { .Normal } else { .None }
+    out.cape = take_bits(mut bits, 1)? == 1
+    out.emissive = take_bits(mut bits, 1)? == 1
+
+    let tail_index = if version >= 1 && tail == 7 { tail + take_bits(mut bits, 3)? } else { tail }
+    let tail_mode = pick(TAIL_MODES, tail_index, TailMode.None)
+    let animate_tail = true
+    let swap_jacket = false
+    if version >= 2 {
+        out.leg_mode = pick(LEG_MODES, take_bits(mut bits, 3)?, LegMode.Plantigrade)
+        if wing != WingMode.None { animation = pick(WING_ANIMATIONS, take_bits(mut bits, 3)?, animation) }
+        animate_tail = take_bits(mut bits, 1)? == 1
+        swap_jacket = take_bits(mut bits, 1)? == 1
+    }
+    let high = if version >= 3 { take_bits(mut bits, 2)? << 2 } else { 0 }
+    out.protrusions = pick(PROTRUSIONS, protrusions + high, Protrusions.None)
+
+    if segments != 0 {
+        out.tail = .Some(Tail { mode: tail_mode, segments: segments.to_u8(), bends, animate: animate_tail, swap_jacket })
+    }
+    if wing != WingMode.None { out.wing = .Some(Wing { mode: wing, animation }) }
+    out
+}

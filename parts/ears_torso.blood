@@ -1,0 +1,189 @@
+namespace nmsr.parts
+
+priv fn tail_pose(tail: nmsr.ears.Tail) -> (f32, f32) {
+    match tail.mode {
+        .Down => (30.0, 40.0)
+        .Back | .Cross | .CrossOverlap | .Star | .StarOverlap => (if tail.bends[0] != 0.0 { 90.0 } else { 80.0 }, 20.0)
+        .Up => (130.0, -20.0)
+        _ => (0.0, 0.0)
+    }
+}
+
+priv fn draw_tail(mut b: Builder, context: Context, tail: nmsr.ears.Tail) {
+    let (lift, swing) = tail_pose(tail)
+    let first_bend = tail.bends[0]
+    let sway: f32 = 0.0
+    if tail.animate {
+        if context.movement.is_gliding || context.movement.is_swimming {
+            first_bend = -30.0
+            lift = 0.0
+        }
+        sway = context.movement.limb_swing * swing + std.f32.sin(context.movement.time / 12.0) * 4.0
+    }
+    let is_vertical = tail.mode is .Vertical
+    b.stack { s =>
+        s.anchor(.Body)
+        s.translate(0.0, 2.0, 4.0)
+        s.rotate(0.0, 0.0, 180.0)
+        s.translate(-8.0, 0.0, 0.0)
+        s.rotate(lift, 0.0, 0.0)
+        s.rotate(sway, 0.0, 0.0)
+        if is_vertical { stand_tail(mut s, first_bend) }
+        let bends = [if is_vertical { 0.0 } else { first_bend }, tail.bends[1], tail.bends[2], tail.bends[3]]
+        let count = std.num.clamp<u32>(tail.segments.to_u32(), 1, 4)
+        let height = 12 / count
+        for i in 0u32..count {
+            s.rotate(bends[i], 0.0, 0.0)
+            tail_segment(mut s, tail.mode, i, height)
+            s.translate(0.0, height.to_f32(), 0.0)
+        }
+    }
+}
+
+priv fn stand_tail(mut b: Builder, bend: f32) {
+    b.translate(4.0, 0.0, 0.0)
+    b.rotate(0.0, 0.0, 90.0)
+    if bend < 0.0 {
+        b.translate(4.0, 0.0, 0.0)
+        b.rotate(0.0, bend, 0.0)
+        b.translate(-4.0, 0.0, 0.0)
+    }
+    b.translate(-4.0, 0.0, 0.0)
+    if bend > 0.0 { b.rotate(0.0, bend, 0.0) }
+    b.rotate(90.0, 0.0, 0.0)
+}
+
+priv fn tail_segment(mut b: Builder, mode: nmsr.ears.TailMode, index: u32, height: u32) {
+    b.back("Tail Segment $index", 8, height, Face.flipped(56, 16 + index * height, .Both))
+    let overlap: u32 = if index > 0 && mode is .CrossOverlap | .StarOverlap { 4 } else { 0 }
+    match mode {
+        .Cross | .CrossOverlap => tail_blade(mut b, "Tail Cross Segment $index", 90.0, index, height, overlap)
+        .Star | .StarOverlap => {
+            for j in 0u32..4 {
+                tail_blade(mut b, "Tail Segment $index Star $j", 45.0 * (j + 1).to_f32(), index, height, overlap)
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn tail_blade(mut b: Builder, name: view str, turn: f32, index: u32, height: u32, overlap: u32) {
+    let from = index * height
+    let top = if from > overlap { from - overlap } else { 0 }
+    b.stack { s =>
+        s.translate(4.0, 0.0, 0.0)
+        s.rotate(0.0, turn, 0.0)
+        s.translate(-4.0, -overlap.to_f32(), 0.0)
+        s.back(name, 8, height + overlap, Face.flipped(56, 16 + top, .Both))
+    }
+}
+
+priv fn wing_wiggle(movement: Movement, animation: nmsr.ears.WingAnimation) -> f32 {
+    if animation is .None { return 0.0 }
+    let can_fly = !(animation is .NoFlight)
+    if movement.is_gliding && can_fly { return -40.0 }
+    let is_flying = movement.is_creative_flying && can_fly
+    let pace: f32 = if is_flying { 2.0 } else { 12.0 }
+    let reach: f32 = if is_flying { 20.0 } else { 2.0 }
+    std.f32.sin((movement.time + 8.0) / pace) * reach + movement.limb_swing * 10.0
+}
+
+priv const WING_FACE: Face = Face { u: 0, v: 0, flip: .Horizontal }
+
+priv fn draw_wings(mut b: Builder, context: Context, wing: nmsr.ears.Wing) {
+    let wiggle = wing_wiggle(context.movement, wing.animation)
+    b.stack_texture(.Wings) { w =>
+        w.anchor(.Body)
+        w.translate(2.0, -2.0, 4.0)
+        match wing.mode {
+            .SymmetricDual => {
+                full_wing(mut w, "Wing Left", -120.0 + wiggle)
+                w.translate(4.0, 0.0, 0.0)
+                full_wing(mut w, "Wing Right", -60.0 - wiggle)
+            }
+            .AsymmetricL => full_wing(mut w, "Wing Left", -120.0 + wiggle)
+            .AsymmetricR => {
+                w.translate(4.0, 0.0, 0.0)
+                full_wing(mut w, "Wing Right", -60.0 - wiggle)
+            }
+            .SymmetricSingle => {
+                w.translate(2.0, 0.0, 0.0)
+                full_wing(mut w, "Wing (Single)", -90.0 + wiggle)
+            }
+            .AsymmetricDual => {
+                half_wing(mut w, "Wing (Asymmetric Left)", -120.0 + wiggle, 10)
+                w.translate(4.0, 0.0, 0.0)
+                half_wing(mut w, "Wing (Asymmetric Right)", -60.0 - wiggle, 0)
+            }
+            .Flat => {
+                w.translate(-8.0, 0.0, 0.75)
+                w.back("Wing (Flat)", 20, 16, WING_FACE)
+            }
+            .None => ()
+        }
+    }
+}
+
+priv fn full_wing(mut b: Builder, name: view str, turn: f32) {
+    b.stack { s =>
+        s.rotate(0.0, turn, 0.0)
+        s.front(name, 20, 16, WING_FACE)
+    }
+}
+
+priv fn half_wing(mut b: Builder, name: view str, turn: f32, u: u32) {
+    b.stack { s =>
+        s.rotate(0.0, turn, 0.0)
+        s.back(name, 10, 16, Face.at(u, 0))
+    }
+}
+
+priv fn swell(mut b: Builder, is_layer: bool) {
+    if !is_layer { return }
+    b.translate(4.0, 2.0, 0.0)
+    b.scale(8.5 / 8.0, 4.5 / 4.0, 1.0)
+    b.translate(-4.0, -2.0, -0.25)
+}
+
+priv fn draw_chest(mut b: Builder, size: f32, is_layer: bool) {
+    let suffix = if is_layer { " (Layer)" } else { "" }
+    let under = if is_layer { Face.flipped(28, 48, .Both) } else { Face.flipped(56, 44, .Both) }
+    let flank = if is_layer { Point { x: 48, y: 48 } } else { Point { x: 60, y: 48 } }
+    b.stack { c =>
+        c.anchor(.Body)
+        c.translate(0.0, 10.0, 0.0)
+        c.rotate(0.0, 0.0, 180.0)
+        c.translate(-8.0, 0.0, 0.0)
+        c.rotate(-size * 45.0, 0.0, 0.0)
+        c.stack { s =>
+            swell(mut s, is_layer)
+            if is_layer {
+                s.front("Chest (Top Left)$suffix", 4, 4, Face.flipped(0, 48, .Both))
+                s.translate(4.0, 0.0, 0.0)
+                s.front("Chest (Top Right)$suffix", 4, 4, Face.flipped(12, 48, .Both))
+            } else {
+                s.front("Chest (Top)$suffix", 8, 4, Face.flipped(20, 22, .Both))
+            }
+        }
+        c.stack { s =>
+            s.translate(0.0, 4.0, 0.0)
+            s.rotate(90.0, 0.0, 0.0)
+            swell(mut s, is_layer)
+            s.front("Chest (Bottom)$suffix", 8, 4, under)
+        }
+        c.stack { s =>
+            s.rotate(0.0, 90.0, 0.0)
+            s.translate(-4.0, 0.0, 0.01)
+            s.stack { right =>
+                swell(mut right, is_layer)
+                if is_layer { right.translate(0.25, 0.0, 0.0) }
+                right.front("Chest (Right)$suffix", 4, 4, Face.flipped(flank.x, flank.y, .Both))
+            }
+            s.translate(0.0, 0.0, 7.98)
+            s.rotate(0.0, 180.0, 0.0)
+            s.translate(-4.0, 0.0, 0.0)
+            swell(mut s, is_layer)
+            s.front("Chest (Left)$suffix", 4, 4, Face.flipped(flank.x, flank.y, .Vertical))
+        }
+    }
+}

@@ -1,0 +1,93 @@
+namespace nmsr.parts
+
+@derive(Copy, Eq, Show)
+pub struct Movement {
+    pub time: f32 = 0.0
+    pub limb_swing: f32 = 0.0
+    pub is_creative_flying: bool = false
+    pub is_gliding: bool = false
+    pub is_swimming: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Context {
+    pub model: Model = .Steve
+    pub has_hat_layer: bool = false
+    pub has_layers: bool = false
+    pub has_cape: bool = false
+    pub has_deadmau5_ears: bool = false
+    pub is_upside_down: bool = false
+    pub arm_rotation: Option<f32> = .None
+    pub shadow_y: Option<f32> = .None
+    pub is_shadow_square: bool = false
+    pub worn: Worn = Worn {}
+    pub movement: Movement = Movement {}
+    pub ears: Option<nmsr.ears.Features> = .None
+}
+
+priv const PLAYER_HEIGHT: f32 = 32.0
+
+priv fn is_hidden(context: Context, part: BodyPart) -> bool {
+    (part.is_layer() && !context.has_layers) || (part.is_hat() && !context.has_hat_layer)
+}
+
+pub fn collect(context: Context, body: [BodyPart]) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    for part in body {
+        if !is_hidden(context, part) { parts.append_move(place(context, part, minecraft_parts(context, part))) }
+    }
+    for part in body {
+        if !is_hidden(context, part) { parts.append_move(place(context, part, ears_parts(context, part))) }
+    }
+    if context.is_upside_down {
+        for part in mut parts {
+            part.rotate(math.Vec3.new(0.0, 0.0, 180.0))
+            part.translate(math.Vec3.new(0.0, PLAYER_HEIGHT, 0.0))
+        }
+    }
+    if context.shadow_y is .Some(y) { parts.push(shadow_part(y)) }
+    parts
+}
+
+priv fn shadow_part(y: f32) -> Part {
+    Part.quad(
+        .Shadow,
+        "Shadow",
+        math.Vec3.new(-8.0, y, -8.0),
+        math.Vec3.new(16.0, 0.0, 16.0),
+        FaceUv.of(0, 0, 128, 128),
+        math.Vec3.Y,
+    )
+}
+
+priv fn place(context: Context, body: BodyPart, move parts: Vec<Part>) -> Vec<Part> {
+    for part in mut parts {
+        if body.is_arm() { swing_arm(context, body.base(), mut part) }
+        settle_pivot(body.base(), mut part)
+    }
+    parts
+}
+
+priv fn swing_arm(context: Context, arm: BodyPart, mut part: Part) {
+    let resting = base_part(arm, context.model)
+    let degrees = context.arm_rotation ?? idle_arm_degrees(context.movement.time)
+    if arm is .LeftArm {
+        part.rotate_about(math.Vec3.new(0.0, 0.0, -degrees), resting.point(1.0, 1.0, 0.5))
+    } else {
+        part.rotate_about(math.Vec3.new(0.0, 0.0, degrees), resting.point(0.0, 1.0, 0.5))
+    }
+}
+
+priv fn idle_arm_degrees(time: f32) -> f32 {
+    (std.f32.cos(time / 10.0) * 0.03 + std.f32.PI * 0.02) * (180.0 / std.f32.PI)
+}
+
+priv fn settle_pivot(body: BodyPart, mut part: Part) {
+    if part.pivot is .Some(pivot) && pivot.length_sq() > 0.0 { return }
+    if body is .Head {
+        let is_group = part.shape is .Group { .. }
+        part.pivot = .Some(if is_group { base_part(body, .Steve).point(0.5, 0.0, 0.5) } else { part.point(0.5, 0.0, 0.5) })
+    } else if body.is_leg() {
+        part.pivot = .Some(base_part(body, .Steve).point(0.5, 1.0, 0.5))
+    }
+}

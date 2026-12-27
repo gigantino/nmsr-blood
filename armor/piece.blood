@@ -1,0 +1,177 @@
+namespace nmsr.armor
+
+@derive(Copy, Eq, Show)
+pub enum Material { Chainmail, Diamond, Gold, Iron, Leather, Netherite, Turtle }
+
+pub const EVERY_MATERIAL: [Material; 7] = [.Chainmail, .Diamond, .Gold, .Iron, .Leather, .Netherite, .Turtle]
+
+pub fn Material.label(material: Material) -> str {
+    match material {
+        .Chainmail => "Chainmail"
+        .Diamond => "Diamond"
+        .Gold => "Gold"
+        .Iron => "Iron"
+        .Leather => "Leather"
+        .Netherite => "Netherite"
+        .Turtle => "Turtle"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Pattern {
+    Bolt
+    Coast
+    Dune
+    Eye
+    Flow
+    Host
+    Raiser
+    Rib
+    Sentry
+    Shaper
+    Silence
+    Snout
+    Spire
+    Tide
+    Vex
+    Ward
+    Wayfinder
+    Wild
+}
+
+pub const EVERY_PATTERN: [Pattern; 18] = [
+    .Bolt, .Coast, .Dune, .Eye, .Flow, .Host, .Raiser, .Rib, .Sentry,
+    .Shaper, .Silence, .Snout, .Spire, .Tide, .Vex, .Ward, .Wayfinder, .Wild,
+]
+
+pub fn Pattern.label(pattern: Pattern) -> str {
+    match pattern {
+        .Bolt => "Bolt"
+        .Coast => "Coast"
+        .Dune => "Dune"
+        .Eye => "Eye"
+        .Flow => "Flow"
+        .Host => "Host"
+        .Raiser => "Raiser"
+        .Rib => "Rib"
+        .Sentry => "Sentry"
+        .Shaper => "Shaper"
+        .Silence => "Silence"
+        .Snout => "Snout"
+        .Spire => "Spire"
+        .Tide => "Tide"
+        .Vex => "Vex"
+        .Ward => "Ward"
+        .Wayfinder => "Wayfinder"
+        .Wild => "Wild"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Inlay { Amethyst, Copper, Diamond, Emerald, Gold, Iron, Lapis, Netherite, Quartz, Redstone, Resin }
+
+priv const EVERY_INLAY: [Inlay; 11] = [
+    .Amethyst, .Copper, .Diamond, .Emerald, .Gold, .Iron, .Lapis, .Netherite, .Quartz, .Redstone, .Resin,
+]
+
+priv fn inlay_label(inlay: Inlay) -> str {
+    match inlay {
+        .Amethyst => "Amethyst"
+        .Copper => "Copper"
+        .Diamond => "Diamond"
+        .Emerald => "Emerald"
+        .Gold => "Gold"
+        .Iron => "Iron"
+        .Lapis => "Lapis"
+        .Netherite => "Netherite"
+        .Quartz => "Quartz"
+        .Redstone => "Redstone"
+        .Resin => "Resin"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Trim {
+    pub pattern: Pattern
+    pub inlay: Inlay
+}
+
+pub const LEATHER_BROWN: u32 = 0xA06540
+
+@derive(Eq, Show)
+pub struct Piece {
+    pub material: Material
+    pub dye: u32
+    pub trims: Vec<Trim>
+}
+
+pub enum ParseError {
+    UnknownName { name: str }
+    OddTrimCount { count: u64 }
+}
+
+pub fn ParseError.text(e: ParseError) -> str {
+    match e {
+        .UnknownName(name) => "Unknown partial armor material name: $name"
+        .OddTrimCount(count) => "Invalid trim count: $count"
+    }
+}
+
+priv fn starts(label: str, prefix: str) -> bool {
+    std.text.ascii_lower_str(label).starts_with(std.text.lower(prefix))
+}
+
+priv fn material_named(name: str) -> Material fails { ParseError } {
+    for m in EVERY_MATERIAL {
+        if starts(m.label(), name) { return m }
+    }
+    fail ParseError.UnknownName { name: name.clone() }
+}
+
+priv fn pattern_named(name: str) -> Option<Pattern> {
+    for p in EVERY_PATTERN {
+        if starts(p.label(), name) { return .Some(p) }
+    }
+    .None
+}
+
+priv fn inlay_named(name: str) -> Option<Inlay> {
+    for i in EVERY_INLAY {
+        if starts(inlay_label(i), name) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dye_from(text: str) -> Option<u32> {
+    let color = 0u32
+    let count = 0u64
+    for part in text.split(",") {
+        let channel = std.num.parse_u8(part) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+        if count == 3 { return .None }
+        color = (color << 8u32) | channel.to_u32()
+        count = count + 1
+    }
+    if count == 3 { .Some(color) } else { .None }
+}
+
+pub fn Piece.parse(text: str) -> Piece fails { ParseError } {
+    let words: Vec<str> = []
+    for word in text.split("_") { words.push(word.clone()) }
+    let material = material_named(words[0])?
+    let dye = LEATHER_BROWN
+    let end = words.len()
+    if end > 1 && words[end - 1].contains(",") {
+        end = end - 1
+        if material is .Leather { dye = dye_from(words[end]) ?? LEATHER_BROWN }
+    }
+    if (end - 1) % 2 != 0 { fail ParseError.OddTrimCount { count: end - 1 } }
+    let trims: Vec<Trim> = []
+    let i = 1u64
+    while i < end {
+        if pattern_named(words[i]) is .Some(pattern) && inlay_named(words[i + 1]) is .Some(inlay) {
+            trims.push(Trim { pattern, inlay })
+        }
+        i = i + 2
+    }
+    Piece { material, dye, trims }
+}

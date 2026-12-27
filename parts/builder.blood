@@ -1,0 +1,127 @@
+namespace nmsr.parts
+
+pub struct Builder {
+    transforms: Vec<math.Transform>
+    texture: Texture
+    groups: Vec<str>
+    mesh: Vec<Part>
+    is_meshing: bool
+    parts: Vec<Part>
+    model: Model
+}
+
+pub fn Builder.new(model: Model) -> Builder {
+    Builder {
+        transforms: [math.Transform.IDENTITY]
+        texture: .Skin
+        groups: []
+        mesh: []
+        is_meshing: false
+        parts: []
+        model
+    }
+}
+
+pub fn Builder.finish(move b: Builder) -> Vec<Part> { b.parts }
+
+priv fn Builder.current(b: Builder) -> math.Transform {
+    let total = math.Transform.IDENTITY
+    for step in b.transforms { total = total.mul(step) }
+    total
+}
+
+pub fn Builder.apply(mut b: Builder, change: math.Transform) {
+    let last = b.transforms.len() - 1
+    b.transforms[last] = b.transforms[last].mul(change)
+}
+
+pub fn Builder.translate(mut b: Builder, x: f32, y: f32, z: f32) {
+    b.apply(math.Transform.from_translation(math.Vec3.new(x, y, z)))
+}
+
+pub fn Builder.rotate(mut b: Builder, x: f32, y: f32, z: f32) { b.apply(rotation(x, y, z)) }
+
+pub fn Builder.scale(mut b: Builder, x: f32, y: f32, z: f32) {
+    b.apply(math.Transform.from_scale(math.Vec3.new(x, y, z)))
+}
+
+pub fn Builder.anchor(mut b: Builder, body: BodyPart) {
+    b.apply(math.Transform.from_translation(base_part(body, b.model).position()))
+}
+
+pub fn Builder.stack(mut b: Builder, action: (mut Builder) -> ()) {
+    let depth = b.transforms.len()
+    b.transforms.push(math.Transform.IDENTITY)
+    action(mut b)
+    b.transforms.truncate(depth)
+}
+
+pub fn Builder.stack_group(mut b: Builder, name: view str, action: (mut Builder) -> ()) {
+    let depth = b.groups.len()
+    b.groups.push(name.to_owned())
+    action(mut b)
+    b.groups.truncate(depth)
+}
+
+pub fn Builder.stack_texture(mut b: Builder, texture: Texture, action: (mut Builder) -> ()) {
+    let outer = b.texture
+    b.texture = texture
+    b.stack(action)
+    b.texture = outer
+}
+
+pub fn Builder.stack_mesh(mut b: Builder, name: view str, action: (mut Builder) -> ()) {
+    b.is_meshing = true
+    b.stack(action)
+    b.is_meshing = false
+    let quads = std.mem.take(mut b.mesh)
+    let texture = if quads.is_empty() { b.texture } else { quads[0].texture }
+    let part = Part.group(texture, name, move quads)
+    part.apply(b.current())
+    part.groups = b.groups.clone()
+    b.parts.push(part)
+}
+
+pub fn Builder.front(mut b: Builder, name: view str, width: u32, height: u32, face: Face) {
+    b.sheet("$name (Front)", width, height, face, true)
+}
+
+pub fn Builder.back(mut b: Builder, name: view str, width: u32, height: u32, face: Face) {
+    b.sheet("$name (Back)", width, height, face, false)
+}
+
+pub fn Builder.both(mut b: Builder, name: view str, width: u32, height: u32, front: Face, back: Face) {
+    b.stack_group(name) { g =>
+        g.front(name, width, height, front)
+        g.back(name, width, height, back)
+    }
+}
+
+pub fn Builder.mirrored(mut b: Builder, name: view str, width: u32, height: u32, face: Face) {
+    b.both(name, width, height, face, Face { flip: face.flip.mirrored(), ..face })
+}
+
+pub fn Builder.skewed(mut b: Builder, name: view str, width: u32, height: u32, skew: math.Vec3, face: Face) {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let shear = math.Transform.from_cols(
+        math.Vec3.new(1.0, 2.0 * skew.y / w, 0.0),
+        math.Vec3.new(2.0 * skew.x / h, 1.0, 2.0 * skew.z / h),
+        math.Vec3.Z,
+        skew.neg(),
+    )
+    b.stack { s =>
+        s.apply(shear)
+        s.front(name, width, height, face)
+    }
+}
+
+priv fn Builder.sheet(mut b: Builder, name: view str, width: u32, height: u32, face: Face, is_front: bool) {
+    let normal = if is_front { math.Vec3.NEG_Z } else { math.Vec3.Z }
+    let size = math.Vec3.new(width.to_f32(), height.to_f32(), 0.0)
+    let quad = Part.quad(b.texture, name, math.Vec3.ZERO, size, face.uv(width, height, is_front), normal)
+    quad.apply(b.current())
+    quad.groups = b.groups.clone()
+    if !is_front && quad.shape is .Quad { normal, .. } { quad.translate(normal.scale(0.01)) }
+    if b.is_meshing { b.mesh.push(quad) } else { b.parts.push(quad) }
+}

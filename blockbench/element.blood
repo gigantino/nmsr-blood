@@ -1,0 +1,54 @@
+namespace nmsr.blockbench
+
+priv const DEGREES: f32 = 180.0 / std.f32.PI
+
+priv fn turn_of(t: math.Transform) -> math.Mat3 {
+    let m = t.matrix3()
+    let side: f32 = if m.determinant() < 0.0 { -1.0 } else { 1.0 }
+    math.Mat3.from_cols(
+        m.x_axis.normalize_or_zero().scale(side),
+        m.y_axis.normalize_or_zero(),
+        m.z_axis.normalize_or_zero(),
+    )
+}
+
+priv fn degrees_of(turn: math.Mat3) -> math.Vec3 {
+    let level = std.f32.sqrt(turn.x_axis.x * turn.x_axis.x + turn.y_axis.x * turn.y_axis.x)
+    let y = -std.f32.atan2(-turn.z_axis.x, level)
+    let is_locked = level <= 16.0 * std.f32.EPSILON
+    let x = if is_locked { std.f32.atan2(-turn.y_axis.z, turn.y_axis.y) } else { std.f32.atan2(turn.z_axis.y, turn.z_axis.z) }
+    let z = if is_locked { 0.0 } else { std.f32.atan2(turn.y_axis.x, turn.x_axis.x) }
+    math.Vec3.new(-x, y, -z).scale(DEGREES)
+}
+
+priv fn element_of(parts: Vec<nmsr.parts.Part>, at: u64, texture: u64, resolution: Resolution) -> Element {
+    let part = parts[at]
+    let pivot = pivot_of(part)
+    let turn = turn_of(part.transform)
+    let undo = math.Transform.from_mat3_translation(turn, pivot).inverse()
+    let vertices: Map<str, Vec<f32>> = Map.new()
+    let faces: Map<str, Face> = Map.new()
+    for sheet in nmsr.render.sheets_of(part) {
+        let number = faces.len()
+        let names: [str; 4] = ["a$number", "b$number", "c$number", "d$number"]
+        let uv: Map<str, Vec<f32>> = Map.new()
+        for i in 0..4 {
+            let corner = sheet.corners[i]
+            vertices.insert(names[i].clone(), list(undo.transform_point3(corner.at)))
+            uv.insert(names[i].clone(), [corner.u * resolution.width.to_f32(), corner.v * resolution.height.to_f32()])
+        }
+        let around: Vec<str> = [names[0].clone(), names[2].clone(), names[3].clone(), names[1].clone()]
+        faces.insert(names[0].clone(), Face { texture, uv, vertices: around })
+    }
+    Element {
+        uuid: part_id(parts, at)
+        name: part.name.clone()
+        box_uv: false
+        kind: "mesh"
+        render_order: if part.name.contains("Layer") { "in_front" } else { "behind" }
+        origin: list(pivot)
+        rotation: list(degrees_of(turn))
+        vertices
+        faces
+    }
+}

@@ -1,0 +1,60 @@
+namespace nmsr.armor
+
+pub bundle Online = { http.Client, std.sys.Fs, std.sys.Clock }
+
+priv const MATERIALS_URL: str = "https://raw.githubusercontent.com/InventivetalentDev/minecraft-assets/1.20.1/assets/minecraft/textures/models/armor"
+priv const TRIMS_URL: str = "https://raw.githubusercontent.com/NickAcPT/minecraft-assets/24w11a/assets/minecraft/textures/trims/models/armor"
+
+pub struct Error {
+    pub path: str
+    pub reason: str
+}
+
+pub fn Error.text(e: Error) -> str { "Unable to load armor texture for ${e.path}: ${e.reason}" }
+
+pub struct Wardrobe {
+    root: str
+    fetcher: nmsr.fetch.Fetcher
+}
+
+pub fn Wardrobe.new(root: str) -> Wardrobe {
+    Wardrobe { root: root.clone(), fetcher: nmsr.fetch.Fetcher.new(nmsr.fetch.AGENT, 20, 300, 5) }
+}
+
+priv fn download(w: Wardrobe, url: str, folder: str, path: str) -> Vec<u8> needs { Online } fails { Error } {
+    let answer = w.fetcher.get(url) catch { e => fail Error { path: path.clone(), reason: e.reason } }
+    if answer.status != 200 { fail Error { path: path.clone(), reason: "$url answered ${answer.status}" } }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(path, answer.body)?
+    } catch { e => fail Error { path: path.clone(), reason: "$e" } }
+    answer.body
+}
+
+priv fn load(w: Wardrobe, folder: str, file: str, base_url: str) -> image.Image needs { Online } fails { Error } {
+    let path = "$folder/$file"
+    let bytes = std.sys.Fs.read(path) catch { _ => download(w, "$base_url/$file", folder, path)? }
+    image.decode(bytes, image.Caps.default()) catch { e => fail Error { path, reason: nmsr.skin.why(e) } }
+}
+
+priv fn material_layer(w: Wardrobe, material: Material, is_leggings: bool) -> image.Image needs { Online } fails { Error } {
+    let name = std.text.ascii_lower_str(material.label())
+    let layer = if is_leggings { "2" } else { "1" }
+    load(w, "${w.root}/material/${material.label()}", "${name}_layer_$layer.png", MATERIALS_URL)?
+}
+
+priv fn pattern_layer(w: Wardrobe, pattern: Pattern, is_leggings: bool) -> image.Image needs { Online } fails { Error } {
+    let name = std.text.ascii_lower_str(pattern.label())
+    let suffix = if is_leggings { "_leggings" } else { "" }
+    load(w, "${w.root}/trims/${pattern.label()}", "$name$suffix.png", TRIMS_URL)?
+}
+
+pub fn Wardrobe.stock(w: Wardrobe) needs { Online } fails { Error } {
+    for is_leggings in [false, true] {
+        for material in EVERY_MATERIAL {
+            if material is .Turtle && is_leggings { continue }
+            let _ = material_layer(w, material, is_leggings)?
+        }
+        for pattern in EVERY_PATTERN { let _ = pattern_layer(w, pattern, is_leggings)? }
+    }
+}

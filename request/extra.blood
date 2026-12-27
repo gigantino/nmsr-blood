@@ -1,0 +1,87 @@
+namespace nmsr.request
+
+@derive(Eq, Show)
+pub struct Extra {
+    pub yaw: Option<f32> = .None
+    pub pitch: Option<f32> = .None
+    pub roll: Option<f32> = .None
+    pub shows_back: bool = false
+    pub width: Option<u32> = .None
+    pub height: Option<u32> = .None
+    pub arms: Option<f32> = .None
+    pub distance: Option<f32> = .None
+    pub x: Option<f32> = .None
+    pub y: Option<f32> = .None
+    pub z: Option<f32> = .None
+    pub armor: nmsr.armor.Outfit = nmsr.armor.Outfit {}
+    pub time: Option<f32> = .None
+    pub limb_swing: Option<f32> = .None
+}
+
+pub fn Extra.is_empty(extra: Extra) -> bool { extra == Extra {} }
+
+pub fn Extra.size(extra: Extra, mode: Mode) -> nmsr.render.Size {
+    let size = mode.size()
+    if mode is .Custom {
+        return nmsr.render.Size { width: extra.width ?? size.width, height: extra.height ?? size.height }
+    }
+    let aspect = size.aspect()
+    if extra.width is .Some(width) {
+        size = nmsr.render.Size { width, height: (width.to_f32() / aspect).to_u32() }
+    }
+    if extra.height is .Some(height) {
+        size = nmsr.render.Size { width: (height.to_f32() * aspect).to_u32(), height }
+    }
+    size
+}
+
+priv fn has_position(extra: Extra) -> bool {
+    extra.x is .Some(_) || extra.y is .Some(_) || extra.z is .Some(_)
+}
+
+priv fn wrap(value: Option<f32>, min: f32, max: f32) -> Option<f32> {
+    let .Some(v) = value else { return .None }
+    let range = max - min
+    .Some(std.f32.clamp(min + (v - min + range) % range, min, max))
+}
+
+priv fn require_between(name: str, value: Option<f32>, min: f32, max: f32, expected: str) fails { Error } {
+    if value is .Some(v) && (v < min || v > max) {
+        fail Error.InvalidSetting { name: name.clone(), expected: expected.clone() }
+    }
+}
+
+priv fn require_pixels(name: str, value: Option<u32>, min: u32, max: u32) fails { Error } {
+    if value is .Some(v) && (v < min || v > max) {
+        fail Error.InvalidSetting { name: name.clone(), expected: "between $min and $max" }
+    }
+}
+
+pub fn Extra.settle(mut extra: Extra, mode: Mode) fails { Error } {
+    let bounds = mode.bounds()
+    require_pixels("width", extra.width, bounds.min.width, bounds.max.width)?
+    require_pixels("height", extra.height, bounds.min.height, bounds.max.height)?
+    require_between("arm", extra.arms, 0.0, 180.0, "between 0.0 and 180.0")?
+    require_between("distance", extra.distance, -15.0, 50.0, "between -15.0 and 50.0")?
+    extra.yaw = wrap(extra.yaw, -180.0, 180.0)
+    extra.pitch = wrap(extra.pitch, -90.0, 90.0)
+    extra.roll = wrap(extra.roll, -180.0, 360.0)
+    if mode is .Custom {
+        require_between("xpos", extra.x, -50.0, 50.0, "between -50.0 and 50.0")?
+        require_between("ypos", extra.y, -50.0, 50.0, "between -50.0 and 50.0")?
+        require_between("zpos", extra.z, -50.0, 50.0, "between -50.0 and 50.0")?
+        return
+    }
+    if extra.width is .Some(_) && extra.height is .Some(_) {
+        fail Error.NotInThisMode {
+            what: "both width and height settings"
+            advice: "Pick one or the other to use as a constraint based on aspect-ratio or switch to custom mode."
+        }
+    }
+    if has_position(extra) {
+        fail Error.NotInThisMode {
+            what: "camera positions"
+            advice: "To fix this, switch to custom mode to make use of these. An automatic switch isn't possible due to how the different modes are handled."
+        }
+    }
+}

@@ -1,0 +1,28 @@
+namespace nmsr.ears
+
+priv struct Bits {
+    data: Vec<u8>
+    at: u64 = 0
+}
+
+priv fn bytes_left(bits: Bits) -> u64 { bits.data.len() - (bits.at + 7) / 8 }
+
+priv fn take_bits(mut bits: Bits, count: u32) -> u32 fails { Error } {
+    let out: u32 = 0
+    for _ in 0..count {
+        let .Some(byte) = bits.data.get_cloned(bits.at / 8) else {
+            fail Error.Truncated("Unable to read bit data")
+        }
+        let shift = 7 - bits.at % 8
+        out = out << 1 | (byte.to_u64() >> shift & 1).to_u32()
+        bits.at += 1
+    }
+    out
+}
+
+priv fn take_signed_unit(mut bits: Bits, count: u32) -> f32 fails { Error } {
+    let negative = take_bits(mut bits, 1)? == 1
+    let max: u32 = (1 << count) - 1
+    let unit = take_bits(mut bits, count)?.to_f32() / max.to_f32()
+    if negative { -unit } else { unit }
+}

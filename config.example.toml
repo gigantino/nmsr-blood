@@ -1,0 +1,36 @@
+[server]
+address = "0.0.0.0"
+port = 8080
+static_files_directory = ""
+
+[caching]
+cleanup_interval = "1h"
+resolve_cache_duration = "15h"
+username_cache_duration = "1h"
+texture_cache_duration = "48h"
+
+[caching.cache_biases]
+
+[mojank]
+session_server = "https://sessionserver.mojang.com"
+textures_server = "https://textures.minecraft.net"
+mojang_api_server = "https://api.mojang.com"
+geysermc_api_server = "https://api.geysermc.org"
+session_server_rate_limit = 10
+username_resolve_rate_limit = 10
+session_server_timeout = 300
+session_server_retries = 5
+use_default_skins_when_missing = true
+default_skins_use_official_textures_server = true
+allow_offline_mode_uuids = false
+use_dashless_uuids = false
+textures_server_skin_url_template = "{textures_server}/texture/{texture_id}"
+contact_info = ""
+
+[rendering]
+sample_count = 4
+
+[features]
+disabled_modes = []
+disabled_features = []
+disable_armor_rendering = false

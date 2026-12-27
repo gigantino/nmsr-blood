@@ -1,0 +1,31 @@
+namespace nmsr.blockbench
+
+@derive(std.Json)
+priv struct SeenElement { uuid: str }
+
+@derive(std.Json)
+priv struct Seen {
+    resolution: Resolution
+    elements: Vec<SeenElement>
+    textures: Vec<Picture>
+}
+
+priv fn halves_of_a_halo() -> Vec<nmsr.parts.Part> {
+    let half = nmsr.parts.Part.cube(.Skin, "Halo", [0, 0, 0], [8, 8, 8], nmsr.parts.BoxUv.of(8, 8, [8, 8, 8]))
+    [half.clone(), half]
+}
+
+test "parts that share a name keep their own id" {
+    let textures: Map<nmsr.parts.Texture, image.Image> = Map.new()
+    textures.insert(.Skin, nmsr.skin.blank(64, 64))
+    let seen = std.json.decode<Seen>(Project { parts: halves_of_a_halo(), textures }.text()?)?
+    assert seen.elements.len() == 2 && seen.elements[0].uuid != seen.elements[1].uuid
+    assert seen.textures.len() == 1 && seen.textures[0].source.starts_with("data:image/png;base64,iVBOR")
+    assert seen.resolution.width == 64 && seen.resolution.height == 64
+}
+
+test "a part without its picture is refused" {
+    let project = Project { parts: halves_of_a_halo(), textures: Map.new() }
+    let reason = try { project.text()? } catch { e => e.text() }
+    assert reason == "Failed to find texture id for Skin"
+}

@@ -1,0 +1,53 @@
+namespace nmsr.armor
+
+priv const MATERIALS: str = "/InventivetalentDev/minecraft-assets/1.20.1/assets/minecraft/textures/models/armor"
+priv const TRIMS: str = "/NickAcPT/minecraft-assets/24w11a/assets/minecraft/textures/trims/models/armor"
+
+priv fn sheet(argb: u32) -> Vec<u8> fails { image.Error } {
+    let img = nmsr.skin.blank(64, 32)
+    for y in 0u32..32 {
+        for x in 0u32..64 { nmsr.skin.put(mut img, x, y, argb) }
+    }
+    image.png_encode(img)?
+}
+
+priv fn problem(text: str) -> str {
+    try {
+        let _ = Piece.parse(text)?
+        "fine"
+    } catch { e => e.text() }
+}
+
+test "a piece is read from its material, trims and dye" {
+    let trims: Vec<Trim> = [Trim { pattern: .Silence, inlay: .Gold }]
+    assert Piece.parse("netherite_silence_gold")? == Piece { material: .Netherite, dye: LEATHER_BROWN, trims }
+    assert Piece.parse("leather_10,20,30")?.dye == 0x0A141E
+    assert problem("wool") == "Unknown partial armor material name: wool"
+    assert problem("iron_silence") == "Invalid trim count: 1"
+}
+
+test "armor is dyed, trimmed and downloaded once" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_bytes(http.Method.Get, .Exact("$MATERIALS/leather_layer_1.png"), 200, sheet(0xFFFFFFFF)?)
+        http.ClientStubCtrl.on_bytes(http.Method.Get, .Exact("$TRIMS/coast.png"), 200, sheet(0xFFE0E0E0)?)
+        let wardrobe = Wardrobe.new("armor")
+        let plain = Outfit { helmet: .Some(Piece.parse("leather_10,20,30")?) }
+        let trimmed = Outfit { helmet: .Some(Piece.parse("leather_coast_gold")?) }
+        assert nmsr.skin.argb_at(wardrobe.textures(plain)?.main, 8, 8) == .Some(0xFF0A141E)
+        assert nmsr.skin.argb_at(wardrobe.textures(trimmed)?.main, 8, 8) == .Some(0xFFFFFD90)
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "a failed download is reported and not kept" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("$MATERIALS/iron_layer_1.png", 404, "404: Not Found")
+        let iron = Outfit { helmet: .Some(Piece.parse("iron")?) }
+        let reason = try {
+            let _ = Wardrobe.new("armor").textures(iron)?
+            "worn"
+        } catch { e => e.text() }
+        assert reason.starts_with("Unable to load armor texture for armor/material/Iron/iron_layer_1.png") && reason.ends_with("answered 404")
+        assert !std.sys.Fs.exists("armor/material/Iron/iron_layer_1.png")?
+    }
+}

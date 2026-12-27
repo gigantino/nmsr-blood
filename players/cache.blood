@@ -1,0 +1,101 @@
+namespace nmsr.players
+
+pub bundle Disk = { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+
+priv const PNG_START: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+
+pub struct Cache {
+    root: str
+    rules: nmsr.settings.Caching
+}
+
+@derive(std.Json, Eq)
+priv struct Sheet {
+    hash: str
+    url: str
+}
+
+@derive(std.Json, Eq)
+priv struct Profile {
+    is_slim: bool
+    skin: Sheet
+    cape: Option<Sheet>
+}
+
+priv fn is_png(data: [u8]) -> bool { std.bytes.starts_with(data, PNG_START) }
+
+priv fn report(doing: str, e: std.sys.IoError) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("cache: could not $doing $e")
+}
+
+pub fn Cache.open(root: str, move rules: nmsr.settings.Caching) -> Cache needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in ["profiles", "textures", "names"] { std.sys.Fs.make_dir_all("$root/$folder")? }
+    Cache { root: root.clone(), rules }
+}
+
+priv fn keep(c: Cache, item: str, usual: std.time.Duration) -> nmsr.settings.Keep {
+    if is_default_skin(item) { .Forever } else { c.rules.keep(item, usual) }
+}
+
+priv fn is_fresh(path: str, keep: nmsr.settings.Keep) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    match keep {
+        .Forever => true
+        .For(time) => std.sys.Clock.wall().ns - info.modified.ns <= time.ns
+    }
+}
+
+priv fn read_fresh(path: str, keep: nmsr.settings.Keep) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock } {
+    if !is_fresh(path, keep) { return .None }
+    .Some(std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None })
+}
+
+priv fn save(path: str, data: [u8]) needs { Disk } {
+    std.sys.Fs.write_atomic(path, data) catch { e => report("save", e) }
+}
+
+priv fn cached_texture(c: Cache, hash: str) -> Option<Vec<u8>> needs { Disk } {
+    let .Some(data) = read_fresh("${c.root}/textures/$hash", keep(c, hash, c.rules.textures_for)) else { return .None }
+    if is_png(data) { .Some(data) } else { .None }
+}
+
+priv fn save_texture(c: Cache, hash: str, data: [u8]) needs { Disk } { save("${c.root}/textures/$hash", data) }
+
+priv fn cached_profile(c: Cache, id: str) -> Option<Profile> needs { Disk } {
+    let .Some(data) = read_fresh("${c.root}/profiles/$id", keep(c, id, c.rules.players_for)) else { return .None }
+    .Some(std.json.decode_bytes<Profile>(data) catch { std.json.Bad { .. } => return .None })
+}
+
+priv fn save_profile(c: Cache, id: str, profile: Profile) needs { Disk } {
+    save("${c.root}/profiles/$id", std.bytes.of_str(std.json.encode(profile)))
+}
+
+priv fn name_file(c: Cache, name: str) -> str { "${c.root}/names/${std.text.ascii_lower_str(name)}" }
+
+priv fn cached_name(c: Cache, name: str) -> Option<std.Uuid> needs { Disk } {
+    let .Some(data) = read_fresh(name_file(c, name), .For(c.rules.names_for)) else { return .None }
+    .Some(std.Uuid.parse(std.text.from_utf8_lossy(data)) catch { std.Malformed { .. } => return .None })
+}
+
+priv fn save_name(c: Cache, name: str, id: std.Uuid) needs { Disk } {
+    save(name_file(c, name), std.bytes.of_str(id.text()))
+}
+
+priv fn clean_folder(c: Cache, folder: str, usual: std.time.Duration) needs { Disk } {
+    let path = "${c.root}/$folder"
+    let items = std.sys.Fs.list(path) catch { e => {
+        report("list", e)
+        return
+    } }
+    for item in items {
+        let file = "$path/${item.name}"
+        if is_fresh(file, keep(c, item.name, usual)) { continue }
+        std.sys.Fs.remove(file) catch { e => report("remove", e) }
+    }
+}
+
+pub fn Cache.clean(c: Cache) needs { Disk } {
+    clean_folder(c, "profiles", c.rules.players_for)
+    clean_folder(c, "textures", c.rules.textures_for)
+    clean_folder(c, "names", c.rules.names_for)
+}

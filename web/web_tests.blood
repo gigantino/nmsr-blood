@@ -1,0 +1,90 @@
+namespace nmsr.web
+
+priv const BOUNDARY: str = "cut"
+
+priv layer OnlyNotch(move skin: Vec<u8>): nmsr.players.Players {
+    let held: Vec<u8> = move skin
+
+    fn find(entry: nmsr.request.Entry, wanted: Option<nmsr.parts.Model>) -> nmsr.players.Player fails { nmsr.players.Error } {
+        match entry {
+            .Upload { skin, cape } => nmsr.players.Player { model: .None, skin: skin.clone(), cape: cape.clone() }
+            .PlayerName(name) if name == "Notch" => nmsr.players.Player { model: .None, skin: held.clone(), cape: .None }
+            _ => fail nmsr.players.Error.NoSuchName { name: entry.text() }
+        }
+    }
+}
+
+priv fn site(static_files: Option<str>) -> Site {
+    Site {
+        limits: nmsr.request.Limits {}
+        caching: nmsr.settings.Caching {
+            cleanup_every: std.time.seconds(60)
+            players_for: std.time.seconds(900)
+            names_for: std.time.seconds(900)
+            textures_for: std.time.seconds(900)
+            kept: []
+        }
+        samples: 1
+        static_files: static_files.clone()
+        wardrobe: nmsr.armor.Wardrobe.new("armor")
+    }
+}
+
+priv fn ask(static_files: Option<str>, req: http.TestReq) -> http.TestRes needs { nmsr.armor.Online, std.sys.Random, std.sys.Stdio } fails { image.Error } {
+    let skin = image.png_encode(nmsr.skin.blank(64, 64))?
+    provide { OnlyNotch(move skin) } {
+        provide { Pages(site(static_files)) } {
+            provide { Routes } { http.call_exchange(req) }
+        }
+    }
+}
+
+test "a picture comes with its type, cache time and tag" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        let picture = ask(.None, http.TestReq.get("/face/Notch"))?
+        assert picture.status == 200 && picture.header("content-type") == .Some("image/png")
+        assert picture.header("cache-control") == .Some("public, max-age=900")
+        assert picture.header("etag") is .Some(_) && picture.header("x-request-id") is .Some(_)
+        assert picture.header("access-control-allow-origin") == .Some("*")
+        assert ask(.None, http.TestReq.head("/face/Notch"))?.body.is_empty()
+        assert ask(.None, http.TestReq.get("/"))?.body_text()? == "Hello, World!"
+    }
+}
+
+test "a refused request says why" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        let unknown_mode = ask(.None, http.TestReq.get("/sideways/Notch"))?
+        assert unknown_mode.status == 400 && unknown_mode.body_text()? == "Invalid player request: Invalid render mode: sideways"
+        assert ask(.None, http.TestReq.get("/face/Nobody"))?.status == 404
+        assert ask(.None, http.TestReq.get("/face/Notch/"))?.status == 404
+        assert ask(.None, http.TestReq.post("/face/Notch"))?.status == 400
+        assert ask(.None, http.TestReq.put("/face/Notch"))?.status == 405
+    }
+}
+
+test "an uploaded skin is drawn, and a file that is no picture is refused" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        for (file, status) in [(image.png_encode(nmsr.skin.blank(64, 64))?, 200u16), (std.bytes.of_str("not a picture"), 400)] {
+            let form: Vec<u8> = []
+            form.push_bytes("--$BOUNDARY\r\ncontent-disposition: form-data; name=\"skin\"; filename=\"skin.png\"\r\n\r\n")
+            form.append_cloned(file)
+            form.push_bytes("\r\n--$BOUNDARY--\r\n")
+            let req = http.TestReq.post("/face").header("content-type", "multipart/form-data; boundary=$BOUNDARY").body_bytes(form)
+            assert ask(.None, req)?.status == status
+        }
+    }
+}
+
+test "static files are served before pictures" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture, http.Client.Stub(.empty()) } {
+        std.sys.Fs.make_dir_all("public")?
+        std.sys.Fs.write_atomic("public/index.html", std.bytes.of_str("home"))?
+        std.sys.Fs.write_atomic("public/app.js", std.bytes.of_str("plain"))?
+        std.sys.Fs.write_atomic("public/app.js.gz", std.bytes.of_str("packed"))?
+        assert ask(.Some("public"), http.TestReq.get("/"))?.body_text()? == "home"
+        assert ask(.Some("public"), http.TestReq.get("/app.js"))?.body_text()? == "plain"
+        let packed = ask(.Some("public"), http.TestReq.get("/app.js").header("accept-encoding", "gzip"))?
+        assert packed.body_text()? == "packed" && packed.header("content-encoding") == .Some("gzip")
+        assert ask(.Some("public"), http.TestReq.get("/face/Notch/"))?.status == 200
+    }
+}

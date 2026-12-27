@@ -1,0 +1,90 @@
+namespace nmsr.request
+
+@derive(Eq)
+pub enum Entry {
+    PlayerName { name: str }
+    PlayerUuid { id: std.Uuid }
+    OfflineUuid { id: std.Uuid }
+    BedrockUuid { id: std.Uuid }
+    TextureHash { hash: str }
+    DefaultSkin { hash: str }
+    Upload { skin: Vec<u8>, cape: Option<Vec<u8>> }
+}
+
+priv fn bad_hash(value: str) -> str {
+    let text = "You've provided an invalid texture hash ($value).\n"
+    text.push("Texture hashes should be 36-64 characters long and only contain the characters 0-9 and a-f.\n\n")
+    text.push("Perhaps you meant to use a question mark (`?`) instead of an ampersand (`&`) for the first query parameter separator?\n")
+    text.push("Doing so will cause the server to interpret the texture argument as a texture hash even if it's a valid UUID.\n\n")
+    text.push("If you're using a texture hash, make sure that what you provided is a valid texture hash.\n")
+    text.push("You can check this by using the following regular expression: ^[a-f0-9]{36,64}$$\n")
+    text
+}
+
+priv fn bad_player(value: str) -> str {
+    let text = "You've provided an invalid player request ($value).\n"
+    text.push("I don't know what to do with this.\n\n")
+    text.push("If it's a texture hash, make sure that it's a valid texture hash.\n")
+    text.push("If you've provided a UUID, make sure that it's a valid UUID and isn't truncated.\n")
+    text.push("Otherwise, if you're using a player name that doesn't pass the naive validation, you should resolve it to a UUID first.\n\n")
+    text.push("If you are migrating from Visage/Vzge or similar services, make sure that you're not including a file extension in the URL (.png, .jpeg, etc.).\n")
+    text
+}
+
+priv fn with_dashes(value: str) -> str {
+    "${value[0..8]}-${value[8..12]}-${value[12..16]}-${value[16..20]}-${value[20..32]}"
+}
+
+priv fn first_bad_digit(value: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(value)
+    for i in 0..bytes.len() {
+        if !std.text.is_ascii_hexdigit(bytes[i]) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn parse_uuid(value: str) -> std.Uuid fails { Error } {
+    let text = value.clone()
+    if value.len() == 32 {
+        if first_bad_digit(value) is .Some(at) { fail Error.InvalidUuid { reason: "invalid character at $at" } }
+        text = with_dashes(value)
+    }
+    try { std.Uuid.parse(text)? } catch {
+        std.Malformed { at } => fail Error.InvalidUuid { reason: "invalid character at $at" }
+    }
+}
+
+priv fn is_player_name(value: str) -> bool {
+    for b in std.bytes.of_str(value) {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') { return false }
+    }
+    true
+}
+
+pub fn Entry.parse(value: str) -> Entry fails { Error } {
+    let size = value.len()
+    if size == 32 || size == 36 {
+        let id = parse_uuid(value)?
+        return match id.version() {
+            4 => .PlayerUuid(id)
+            3 => .OfflineUuid(id)
+            0 => .BedrockUuid(id)
+            version => fail Error.WrongUuidVersion { value: value.clone(), version }
+        }
+    }
+    if size > 36 {
+        if size > 64 || first_bad_digit(value) is .Some(_) { fail Error.InvalidPlayer { text: bad_hash(value) } }
+        return .TextureHash(value.clone())
+    }
+    if size > 16 || !is_player_name(value) { fail Error.InvalidPlayer { text: bad_player(value) } }
+    .PlayerName(value.clone())
+}
+
+pub fn Entry.text(entry: Entry) -> str {
+    match entry {
+        .PlayerName(name) => name.clone()
+        .PlayerUuid(id) | .OfflineUuid(id) | .BedrockUuid(id) => id.text()
+        .TextureHash(hash) | .DefaultSkin(hash) => hash.clone()
+        .Upload { .. } => "model"
+    }
+}

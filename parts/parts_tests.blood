@@ -1,0 +1,23 @@
+namespace nmsr.parts
+
+test "slim arms are three pixels wide and wide arms four" {
+    for arm in [BodyPart.LeftArm, BodyPart.RightArm] {
+        assert base_part(arm, .Alex).size().x == 3.0
+        assert base_part(arm, .Steve).size().x == 4.0
+    }
+}
+
+test "only what the player shows is collected" {
+    assert collect(Context {}, EVERY_PART).len() == 6
+    let dressed = Context { has_layers: true, has_hat_layer: true, has_cape: true, shadow_y: .Some(0.0), worn: Worn { boots: true } }
+    let names = collect(dressed, EVERY_PART).map({ part => part.name.clone() })
+    assert names.len() == 16
+    for name in ["Head Layer", "Cape", "Left Leg Boots", "Right Leg Boots", "Shadow"] { assert names.contains(name) }
+}
+
+test "an upside-down player has its head at the bottom" {
+    let head = collect(Context { is_upside_down: true }, [BodyPart.Head])
+    let neck = head[0].transform.transform_point3(math.Vec3.ZERO)
+    let crown = head[0].transform.transform_point3(math.Vec3.ONE)
+    assert std.f32.abs(neck.y - 8.0) < 0.001 && std.f32.abs(crown.y) < 0.001
+}

@@ -1,0 +1,75 @@
+namespace nmsr.request
+
+@derive(Copy, Eq, Show)
+pub enum Feature {
+    BodyLayers
+    HatLayer
+    Deadmau5Ears
+    UpsideDown
+    Shadow
+    Shading
+    Cape
+    UnprocessedSkin
+    ExtraSettings
+    Custom
+    Ears
+}
+
+priv fn bit(feature: Feature) -> u32 {
+    match feature {
+        .BodyLayers => 1
+        .HatLayer => 2
+        .Deadmau5Ears => 4
+        .UpsideDown => 8
+        .Shadow => 16
+        .Shading => 32
+        .Cape => 64
+        .UnprocessedSkin => 128
+        .ExtraSettings => 256
+        .Custom => 512
+        .Ears => 1024
+    }
+}
+
+pub fn Feature.parse(name: str) -> Option<Feature> {
+    match name {
+        "overlay" | "overlays" | "body_layers" | "layers" => .Some(.BodyLayers)
+        "helmet" | "hat" | "hat_layer" => .Some(.HatLayer)
+        "deadmau5_ears" => .Some(.Deadmau5Ears)
+        "upside_down" => .Some(.UpsideDown)
+        "shadow" => .Some(.Shadow)
+        "shading" => .Some(.Shading)
+        "cape" => .Some(.Cape)
+        "un_processed_skin" => .Some(.UnprocessedSkin)
+        "extra_settings" => .Some(.ExtraSettings)
+        "custom" => .Some(.Custom)
+        "ears" => .Some(.Ears)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Features {
+    bits: u32 = 0
+}
+
+pub const NO_FEATURES: Features = Features { bits: 0 }
+pub const EVERY_FEATURE: Features = Features { bits: 2047 }
+
+pub fn Features.of(list: [Feature]) -> Features {
+    let bits = 0u32
+    for f in list { bits = bits | bit(f) }
+    Features { bits }
+}
+
+pub fn Features.has(set: Features, feature: Feature) -> bool { set.bits & bit(feature) != 0 }
+
+pub fn Features.add(mut set: Features, feature: Feature) { set.bits = set.bits | bit(feature) }
+
+pub fn Features.drop(mut set: Features, feature: Feature) { set.bits = set.bits & ~bit(feature) }
+
+pub fn Features.minus(set: Features, other: Features) -> Features { Features { bits: set.bits & ~other.bits } }
+
+pub fn Features.shared(set: Features, other: Features) -> Features { Features { bits: set.bits & other.bits } }
+
+pub fn Features.plus(set: Features, other: Features) -> Features { Features { bits: set.bits | other.bits } }

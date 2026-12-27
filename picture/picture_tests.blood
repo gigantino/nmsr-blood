@@ -1,0 +1,51 @@
+namespace nmsr.picture
+
+priv const GREEN: u32 = 0xFF00C000
+
+priv fn painted(w: u32, h: u32) -> Vec<u8> fails { Error } {
+    let img = nmsr.skin.blank(w, h)
+    for y in 0..h {
+        for x in 0..w { nmsr.skin.put(mut img, x, y, GREEN) }
+    }
+    encode(img)?
+}
+
+priv fn player(skin: Vec<u8>, cape: Option<Vec<u8>>) -> nmsr.players.Player {
+    nmsr.players.Player { model: .None, skin: skin.clone(), cape: cape.clone() }
+}
+
+priv fn asked(mode: str, query: str) -> nmsr.request.Request fails { nmsr.request.Error } {
+    nmsr.request.Request.from_url(mode, "Notch", query, nmsr.request.Limits {})?
+}
+
+test "a face without its hat layer is a square in the middle" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, http.Client.Stub(.empty()) } {
+        let r = asked("face", "noshading&nolayers")?
+        let img = decode(draw_model(r, player(painted(64, 64)?, .None), nmsr.armor.Wardrobe.new("armor"), 4)?)?
+        assert (img.w, img.h) == (512, 512)
+        for (at, alpha) in [(27u32, 0u32), (28, 128), (29, 255), (482, 255), (483, 128), (484, 0)] {
+            assert (nmsr.skin.argb_at(img, at, 256) ?? 0) >> 24 == alpha
+            assert (nmsr.skin.argb_at(img, 256, at) ?? 0) >> 24 == alpha
+        }
+        assert nmsr.skin.argb_at(img, 256, 256) == .Some(GREEN)
+    }
+}
+
+test "an old skin gets its left arm and leg" {
+    let skin = finish_skin(decode(painted(64, 32)?)?, false, .None)?
+    assert (skin.w, skin.h) == (64, 64)
+    assert nmsr.skin.argb_at(skin, 38, 54) == .Some(GREEN)
+    assert nmsr.skin.argb_at(skin, 22, 54) == .Some(GREEN)
+}
+
+test "the cape picture is the player's cape, or an error without one" {
+    let skin = painted(64, 64)?
+    let cape = painted(64, 32)?
+    assert draw_cape(asked("cape", "")?, player(skin, .Some(cape.clone())))? == cape
+    let r = asked("cape", "")?
+    let reason = try {
+        let _ = draw_cape(r, player(skin, .None))?
+        "drawn"
+    } catch { e => e.text() }
+    assert reason == "Invalid player request: Missing cloak texture"
+}

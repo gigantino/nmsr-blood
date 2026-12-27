@@ -1,0 +1,93 @@
+namespace nmsr.ears
+
+@derive(Copy, Eq)
+priv enum Place { Fixed, Overlay, LegTop, LegBottom, PantTop, PantBottom }
+
+@derive(Copy)
+priv struct Region {
+    area: nmsr.skin.Area
+    place: Place
+}
+
+priv const REGION_TABLE: [Region; 34] = [
+    Region { area: nmsr.skin.Area { x: 0, y: 8, w: 8, h: 8 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 8, y: 8, w: 8, h: 8 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 16, y: 8, w: 16, h: 8 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 8, y: 0, w: 16, h: 8 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 32, y: 8, w: 32, h: 8 }, place: .Overlay },
+    Region { area: nmsr.skin.Area { x: 40, y: 0, w: 16, h: 8 }, place: .Overlay },
+    Region { area: nmsr.skin.Area { x: 0, y: 20, w: 16, h: 6 }, place: .LegTop },
+    Region { area: nmsr.skin.Area { x: 0, y: 26, w: 16, h: 6 }, place: .LegBottom },
+    Region { area: nmsr.skin.Area { x: 4, y: 16, w: 4, h: 4 }, place: .LegTop },
+    Region { area: nmsr.skin.Area { x: 8, y: 16, w: 4, h: 4 }, place: .LegBottom },
+    Region { area: nmsr.skin.Area { x: 16, y: 20, w: 24, h: 12 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 20, y: 16, w: 16, h: 4 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 40, y: 20, w: 16, h: 12 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 44, y: 16, w: 8, h: 4 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 0, y: 36, w: 16, h: 6 }, place: .PantTop },
+    Region { area: nmsr.skin.Area { x: 0, y: 42, w: 16, h: 6 }, place: .PantBottom },
+    Region { area: nmsr.skin.Area { x: 4, y: 32, w: 4, h: 4 }, place: .PantTop },
+    Region { area: nmsr.skin.Area { x: 8, y: 32, w: 4, h: 4 }, place: .PantBottom },
+    Region { area: nmsr.skin.Area { x: 16, y: 36, w: 24, h: 12 }, place: .Overlay },
+    Region { area: nmsr.skin.Area { x: 20, y: 32, w: 16, h: 4 }, place: .Overlay },
+    Region { area: nmsr.skin.Area { x: 40, y: 36, w: 16, h: 12 }, place: .Overlay },
+    Region { area: nmsr.skin.Area { x: 44, y: 32, w: 8, h: 4 }, place: .Overlay },
+    Region { area: nmsr.skin.Area { x: 0, y: 52, w: 16, h: 6 }, place: .PantTop },
+    Region { area: nmsr.skin.Area { x: 0, y: 58, w: 16, h: 6 }, place: .PantBottom },
+    Region { area: nmsr.skin.Area { x: 4, y: 48, w: 4, h: 4 }, place: .PantTop },
+    Region { area: nmsr.skin.Area { x: 8, y: 48, w: 4, h: 4 }, place: .PantBottom },
+    Region { area: nmsr.skin.Area { x: 16, y: 52, w: 16, h: 6 }, place: .LegTop },
+    Region { area: nmsr.skin.Area { x: 16, y: 58, w: 16, h: 6 }, place: .LegBottom },
+    Region { area: nmsr.skin.Area { x: 20, y: 48, w: 4, h: 4 }, place: .LegTop },
+    Region { area: nmsr.skin.Area { x: 24, y: 48, w: 4, h: 4 }, place: .LegBottom },
+    Region { area: nmsr.skin.Area { x: 32, y: 52, w: 16, h: 12 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 36, y: 48, w: 8, h: 4 }, place: .Fixed },
+    Region { area: nmsr.skin.Area { x: 48, y: 52, w: 16, h: 12 }, place: .Overlay },
+    Region { area: nmsr.skin.Area { x: 52, y: 48, w: 8, h: 4 }, place: .Overlay },
+]
+
+priv fn is_displaced(place: Place, legs: LegMode) -> bool {
+    match place {
+        .LegTop | .PantTop => legs == LegMode.DigitigradeFull
+        .LegBottom | .PantBottom => legs != LegMode.Plantigrade
+        _ => false
+    }
+}
+
+pub fn strip_alpha(mut img: image.Image, legs: LegMode) {
+    let across = img.w.to_f32() / 64.0
+    let down = img.h.to_f32() / 64.0
+    for spot in REGION_TABLE {
+        if !(spot.place is .Fixed | .LegTop | .LegBottom) || is_displaced(spot.place, legs) { continue }
+        let a = spot.area
+        for y in (a.y.to_f32() * down).to_u32()..((a.y + a.h).to_f32() * down).to_u32() {
+            for x in (a.x.to_f32() * across).to_u32()..((a.x + a.w).to_f32() * across).to_u32() {
+                nmsr.skin.set_alpha(mut img, x, y, 255)
+            }
+        }
+    }
+}
+
+pub fn erase_displaced(mut img: image.Image, legs: LegMode) {
+    for spot in REGION_TABLE {
+        if is_displaced(spot.place, legs) { nmsr.skin.clear(mut img, spot.area) }
+    }
+}
+
+pub fn displaced_skin(img: image.Image, legs: LegMode) -> Option<image.Image> {
+    if legs == LegMode.Plantigrade { return .None }
+    let out = nmsr.skin.blank(64, 64)
+    for spot in REGION_TABLE {
+        if is_displaced(spot.place, legs) {
+            nmsr.skin.paste(mut out, img, spot.area, spot.area.x, spot.area.y)
+        }
+    }
+    .Some(out)
+}
+
+pub fn swap_jacket_and_tail(mut img: image.Image) {
+    let tail = nmsr.skin.crop(img, nmsr.skin.Area { x: 56, y: 16, w: 8, h: 12 })
+    let jacket = nmsr.skin.flip_vertical(nmsr.skin.crop(img, nmsr.skin.Area { x: 32, y: 36, w: 8, h: 12 }))
+    nmsr.skin.paste(mut img, jacket, nmsr.skin.Area { x: 0, y: 0, w: jacket.w, h: jacket.h }, 56, 16)
+    nmsr.skin.paste(mut img, tail, nmsr.skin.Area { x: 0, y: 0, w: tail.w, h: tail.h }, 32, 36)
+}

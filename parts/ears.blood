@@ -1,0 +1,53 @@
+namespace nmsr.parts
+
+priv fn ears_parts(context: Context, body: BodyPart) -> Vec<Part> {
+    let .Some(ears) = context.ears else { return [] }
+    let b = Builder.new(context.model)
+    b.stack_group(body.label()) { g =>
+        if body is .Head && !(ears.ear_mode is .None) {
+            g.stack_group("Ears") { s => draw_ears(mut s, ears) }
+        }
+        if body.is_leg() && !(ears.leg_mode is .Plantigrade) {
+            g.stack_group("Legs") { s => draw_legs(mut s, context, ears, body) }
+        }
+        if !(ears.protrusions is .None) {
+            g.stack_group("Protrusions") { s => draw_protrusions(mut s, context, ears, body) }
+        }
+        if body is .Head && ears.snout is .Some(snout) {
+            g.stack_group("Snout") { s => draw_snout(mut s, snout) }
+        }
+        if body is .Body && ears.tail is .Some(tail) && !(tail.mode is .None) {
+            g.stack_group("Tail") { s => draw_tail(mut s, context, tail) }
+        }
+        if body is .Body && ears.wing is .Some(wing) && !(wing.mode is .None) {
+            g.stack_group("Wings") { s => draw_wings(mut s, context, wing) }
+        }
+        if body.base() is .Body && ears.chest_size > 0.0 {
+            g.stack_group("Chest") { s => draw_chest(mut s, ears.chest_size, body.is_layer()) }
+        }
+    }
+    let parts = b.finish()
+    if ears.emissive { add_emissive(mut parts, context, body) }
+    parts
+}
+
+priv fn emissive_texture(texture: Texture) -> Option<Texture> {
+    match texture {
+        .Skin => .Some(.EmissiveSkin)
+        .Wings => .Some(.EmissiveWings)
+        .DisplacedSkin => .Some(.EmissiveDisplacedSkin)
+        _ => .None
+    }
+}
+
+priv fn add_emissive(mut parts: Vec<Part>, context: Context, body: BodyPart) {
+    let glowing: Vec<Part> = []
+    for part in parts { glowing.push(part.clone()) }
+    glowing.append_move(minecraft_parts(context, body))
+    for part in move glowing {
+        if emissive_texture(part.texture) is .Some(texture) {
+            part.texture = texture
+            parts.push(part)
+        }
+    }
+}

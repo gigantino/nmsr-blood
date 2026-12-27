@@ -1,0 +1,115 @@
+namespace nmsr.ears
+
+priv const REGIONS: [nmsr.skin.Area; 10] = [
+    nmsr.skin.Area { x: 8, y: 0, w: 16, h: 8 },
+    nmsr.skin.Area { x: 0, y: 8, w: 8, h: 8 },
+    nmsr.skin.Area { x: 16, y: 8, w: 16, h: 8 },
+    nmsr.skin.Area { x: 4, y: 16, w: 8, h: 4 },
+    nmsr.skin.Area { x: 20, y: 16, w: 16, h: 4 },
+    nmsr.skin.Area { x: 44, y: 16, w: 8, h: 4 },
+    nmsr.skin.Area { x: 0, y: 20, w: 56, h: 12 },
+    nmsr.skin.Area { x: 20, y: 48, w: 8, h: 4 },
+    nmsr.skin.Area { x: 36, y: 48, w: 8, h: 4 },
+    nmsr.skin.Area { x: 16, y: 52, w: 32, h: 12 },
+]
+
+priv const MAGIC: [u8; 4] = [0xEA, 0x1F, 0xA1, 0xFA]
+
+pub struct Alfalfa {
+    pub wing: Option<Vec<u8>> = .None
+    pub cape: Option<Vec<u8>> = .None
+    pub erase: Option<Vec<u8>> = .None
+}
+
+priv fn hidden_bytes(img: image.Image) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if img.w != 64 || img.h != 64 { return out }
+    let held: u32 = 0
+    let used: u32 = 0
+    for area in REGIONS {
+        for x in area.x..area.x + area.w {
+            for y in area.y..area.y + area.h {
+                let alpha = (nmsr.skin.argb_at(img, x, y) ?? 0) >> 24
+                if alpha == 0 { continue }
+                held = held | (0x7F - (alpha & 0x7F)) << used
+                used += 7
+                if used >= 8 {
+                    out.push(held.to_u8())
+                    held = held >> 8
+                    used -= 8
+                }
+            }
+        }
+    }
+    if used > 0 { out.push(held.to_u8()) }
+    while out.len() > 0 && out[out.len() - 1] == 0 { out.truncate(out.len() - 1) }
+    out.reverse()
+    out
+}
+
+priv struct Reader {
+    data: Vec<u8>
+    at: u64 = 0
+}
+
+priv fn next_byte(mut r: Reader, reading: str) -> u8 fails { Error } {
+    let .Some(byte) = r.data.get_cloned(r.at) else { fail Error.Truncated(reading.clone()) }
+    r.at += 1
+    byte
+}
+
+pub fn read_alfalfa(img: image.Image) -> Option<Alfalfa> fails { Error } {
+    let data = hidden_bytes(img)
+    if data.len() < 4 || !data.view_of()[..4].eq(MAGIC) { return .None }
+    let r = Reader { data, at: 4 }
+    if next_byte(mut r, "Unable to read version")? != 1 { return .None }
+    let out = Alfalfa {}
+    loop {
+        let first = next_byte(mut r, "Unable to read alfalfa key index")?
+        if first == 0 { break }
+        let name: Vec<u8> = [first]
+        if first >= 64 {
+            loop {
+                let c = next_byte(mut r, "Unable to read alfalfa key (2)")?
+                name.push(c & 0x7F)
+                if (c & 0x80) != 0 { break }
+            }
+        }
+        let value: Vec<u8> = []
+        loop {
+            let len = next_byte(mut r, "Unable to read data length")?.to_u64()
+            if r.at + len > r.data.len() { fail Error.Truncated("Unable to read alfalfa data into buffer") }
+            value.push_bytes(r.data.view_of()[r.at..r.at + len])
+            r.at += len
+            if len != 255 { break }
+        }
+        if name.view_of().eq(b"END") { break }
+        if first == 1 || name.view_of().eq(b"wing") {
+            out.wing = .Some(move value)
+        } else if first == 2 || name.view_of().eq(b"erase") {
+            out.erase = .Some(move value)
+        } else if first == 3 || name.view_of().eq(b"cape") {
+            out.cape = .Some(move value)
+        }
+    }
+    .Some(out)
+}
+
+pub fn erase_areas(alfalfa: Alfalfa) -> Vec<nmsr.skin.Area> fails { Error } {
+    let out: Vec<nmsr.skin.Area> = []
+    let .Some(data) = alfalfa.erase else { return out }
+    let bits = Bits { data: data.clone() }
+    while bytes_left(bits) > 0 {
+        let x = take_bits(mut bits, 6)?
+        let y = take_bits(mut bits, 6)?
+        let w = take_bits(mut bits, 5)? + 1
+        let h = take_bits(mut bits, 5)? + 1
+        out.push(nmsr.skin.Area { x, y, w, h })
+    }
+    out
+}
+
+pub fn erase(mut img: image.Image) fails { Error } {
+    let .Some(alfalfa) = read_alfalfa(img)? else { return }
+    for area in erase_areas(alfalfa)? { nmsr.skin.clear(mut img, area) }
+}

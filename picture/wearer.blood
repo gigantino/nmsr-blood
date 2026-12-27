@@ -1,0 +1,118 @@
+namespace nmsr.picture
+
+priv struct Ears {
+    parsed: nmsr.ears.Features
+    usable: nmsr.ears.Features
+    wings: Option<Vec<u8>>
+    cape: Option<Vec<u8>>
+    palette: Option<Vec<u32>>
+}
+
+priv fn read_ears(skin: image.Image) -> Option<Ears> {
+    let .Some(parsed) = nmsr.ears.parse(skin) ?? .None else { return .None }
+    let wings: Option<Vec<u8>> = .None
+    let cape: Option<Vec<u8>> = .None
+    if (nmsr.ears.read_alfalfa(skin) ?? .None) is .Some(found) {
+        wings = found.wing
+        cape = found.cape
+    }
+    let palette = nmsr.ears.emissive_palette(skin) ?? .None
+    let usable = parsed
+    if wings is .None { usable.wing = .None }
+    if cape is .None { usable.cape = false }
+    if palette is .None { usable.emissive = false }
+    .Some(Ears { parsed, usable, wings, cape, palette })
+}
+
+priv fn decode_or_blank(data: [u8], texture: nmsr.parts.Texture) -> image.Image {
+    if readable(data) is .Some(img) { return img }
+    let (w, h) = texture.size()
+    nmsr.skin.blank(w, h)
+}
+
+priv fn ears_cape(data: [u8]) -> image.Image {
+    let .Some(img) = readable(data) else { return decode_or_blank(data, .Cape) }
+    nmsr.ears.mojang_cape(img)
+}
+
+pub fn finish_skin(move skin: image.Image, has_ears_feature: bool, ears: Option<nmsr.ears.Features>) -> image.Image fails { Error } {
+    let out = nmsr.skin.upgrade_legacy(move skin)
+    if has_ears_feature { nmsr.ears.erase(mut out) catch { e => fail Error.Ears(e) } }
+    let .Some(features) = ears else {
+        nmsr.ears.strip_alpha(mut out, .Plantigrade)
+        return out
+    }
+    nmsr.ears.strip_alpha(mut out, features.leg_mode)
+    nmsr.ears.erase_displaced(mut out, features.leg_mode)
+    if features.tail is .Some(tail) && tail.swap_jacket { nmsr.ears.swap_jacket_and_tail(mut out) }
+    out
+}
+
+priv struct Look {
+    context: nmsr.parts.Context
+    textures: Map<nmsr.parts.Texture, image.Image>
+}
+
+priv fn context_for(r: nmsr.request.Request, player: nmsr.players.Player, ears: Option<Ears>) -> nmsr.parts.Context {
+    let has_cape = player.cape is .Some(_)
+    let hides_cape = false
+    let features: Option<nmsr.ears.Features> = .None
+    if ears is .Some(found) {
+        has_cape = has_cape || found.cape is .Some(_)
+        hides_cape = found.parsed.cape && found.cape is .None
+        features = .Some(found.usable)
+    }
+    nmsr.parts.Context {
+        model: r.model ?? player.model ?? .Steve
+        has_hat_layer: r.features.has(.HatLayer)
+        has_layers: r.features.has(.BodyLayers)
+        has_cape: r.features.has(.Cape) && has_cape && !hides_cape
+        has_deadmau5_ears: r.features.has(.Deadmau5Ears) && features is .None
+        is_upside_down: r.features.has(.UpsideDown)
+        arm_rotation: r.arm_rotation()
+        shadow_y: r.shadow_y()
+        is_shadow_square: r.has_square_shadow()
+        worn: r.extra.armor.worn()
+        movement: nmsr.parts.Movement { time: r.extra.time ?? 0.0, limb_swing: r.extra.limb_swing ?? 0.0 }
+        ears: features
+    }
+}
+
+priv fn add_ears_textures(mut textures: Map<nmsr.parts.Texture, image.Image>, mut skin: image.Image, ears: Ears) {
+    let legs = ears.parsed.leg_mode
+    if ears.cape is .Some(data) { textures.insert(.Cape, ears_cape(data)) }
+    if nmsr.ears.displaced_skin(skin, legs) is .Some(displaced) {
+        if ears.palette is .Some(palette) {
+            let rest = displaced.clone()
+            textures.insert(.EmissiveDisplacedSkin, nmsr.ears.split_emissive(mut rest, palette))
+        }
+        textures.insert(.DisplacedSkin, displaced)
+    }
+    if ears.wings is .Some(data) {
+        let wings = decode_or_blank(data, .Wings)
+        if ears.palette is .Some(palette) { textures.insert(.EmissiveWings, nmsr.ears.split_emissive(mut wings, palette)) }
+        textures.insert(.Wings, wings)
+    }
+    if ears.palette is .Some(palette) {
+        let glow = nmsr.ears.split_emissive(mut skin, palette)
+        nmsr.ears.erase_displaced(mut glow, legs)
+        textures.insert(.EmissiveSkin, glow)
+    }
+}
+
+priv fn without_glow(ears: Ears) -> Ears {
+    Ears { usable: nmsr.ears.Features { emissive: false, ..ears.parsed }, palette: .None, ..ears.clone() }
+}
+
+priv fn dress(r: nmsr.request.Request, player: nmsr.players.Player, glows: bool) -> Look fails { Error } {
+    let skin = decode(player.skin)?
+    let has_ears_feature = r.features.has(.Ears)
+    let ears: Option<Ears> = if has_ears_feature { read_ears(skin) } else { .None }
+    if !glows && ears is .Some(found) { ears = .Some(without_glow(found)) }
+    let context = context_for(r, player, ears)
+    let textures: Map<nmsr.parts.Texture, image.Image> = Map.new()
+    if player.cape is .Some(data) { textures.insert(.Cape, decode_or_blank(data, .Cape)) }
+    if ears is .Some(found) { add_ears_textures(mut textures, mut skin, found) }
+    textures.insert(.Skin, finish_skin(skin, has_ears_feature, context.ears)?)
+    Look { context, textures }
+}

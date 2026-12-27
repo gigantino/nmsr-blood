@@ -1,0 +1,39 @@
+namespace nmsr.web
+
+priv const LARGEST_FILE: u64 = 16000000
+
+priv struct Packing {
+    name: str
+    ending: str
+}
+
+priv const PACKINGS: [Packing; 2] = [
+    Packing { name: "br", ending: ".br" },
+    Packing { name: "gzip", ending: ".gz" },
+]
+
+priv fn accepts(req: http.Request, packing: str) -> bool {
+    let .Some(list) = req.header("accept-encoding") else { return false }
+    for item in list.split(",") {
+        let name = item.split(";")[0].trim()
+        if std.text.ascii_lower_str(name) == packing { return !item.replace(" ", "").ends_with(";q=0") }
+    }
+    false
+}
+
+priv fn open_file(root: str, path: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    http.open_static_file(std.path.OsPath.from_str(root), path, req, http.FileOptions { symlinks: .WithinRoot }).into_response(LARGEST_FILE)
+}
+
+priv fn static_file(root: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let path = std.text.from_utf8_lossy(req.path())
+    let file = if path.ends_with("/") { "${path}index.html" } else { path.clone() }
+    for packing in PACKINGS {
+        if !accepts(req, packing.name) { continue }
+        let packed = open_file(root, "$file${packing.ending}", req)
+        if packed.status == 404 { continue }
+        let kind = std.mime.from_path(file) ?? "application/octet-stream"
+        return packed.with_content_type(kind).with_header("content-encoding", packing.name).with_header("vary", "accept-encoding")
+    }
+    open_file(root, path, req).with_header("vary", "accept-encoding")
+}

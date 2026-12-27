@@ -1,0 +1,76 @@
+namespace nmsr.render
+
+priv const BAND_ROWS: u64 = 16
+
+@derive(Copy)
+pub enum Error {
+    MissingTexture { texture: nmsr.parts.Texture }
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e { .MissingTexture(texture) => "Scene context texture not set: ${texture.key()}" }
+}
+
+pub struct Scene {
+    pub parts: Vec<nmsr.parts.Part>
+    pub textures: Map<nmsr.parts.Texture, image.Image>
+    pub camera: Camera
+    pub sun: Sun
+    pub size: Size
+    pub samples: u32
+}
+
+priv struct Pass {
+    paint: Paint
+    triangles: Vec<Triangle>
+    keeps_depth: bool
+}
+
+priv fn passes(scene: Scene) -> Vec<Pass> fails { Error } {
+    let order: Vec<u64> = Vec.from_fn(scene.parts.len(), { i => i })
+    order.sort_by { a, b => scene.parts[a].texture.cmp(scene.parts[b].texture) }
+    let matrix = scene.camera.matrix()
+    let out: Vec<Pass> = []
+    let current: Option<nmsr.parts.Texture> = .None
+    for i in order {
+        let texture = scene.parts[i].texture
+        if current != .Some(texture) {
+            let img = scene.textures.get_view(texture) ?? fail Error.MissingTexture { texture }
+            let is_shadow = texture is .Shadow
+            out.push(Pass { paint: paint_from(img, is_shadow), triangles: [], keeps_depth: !is_shadow })
+            current = .Some(texture)
+        }
+        let sun = if texture.is_emissive() { FLAT_LIGHT } else { scene.sun }
+        let last = out.len() - 1
+        for sheet in sheets_of(scene.parts[i]) {
+            add_triangles(mut out[last].triangles, sheet, matrix, scene.camera.size, sun.light_on(sheet.normal), scene.samples)
+        }
+    }
+    out
+}
+
+pub fn draw(scene: Scene) -> image.Image fails { Error } {
+    let layers = passes(scene)?
+    let width = std.num.min<u32>(scene.size.width, scene.camera.size.width).to_u64()
+    let height = std.num.min<u32>(scene.size.height, scene.camera.size.height).to_u64()
+    let stride = scene.size.width.to_u64() * 4
+    let img = nmsr.skin.blank(scene.size.width, scene.size.height)
+    let band = new_band(width, BAND_ROWS, scene.samples.to_u64())
+    let top = 0u64
+    while top < height {
+        wipe(mut band)
+        for layer in layers {
+            for t in layer.triangles {
+                if t.top < (top + BAND_ROWS).to_i64() && t.bottom >= top.to_i64() {
+                    fill(mut band, top.to_i64(), t, layer.paint, layer.keeps_depth)
+                }
+            }
+        }
+        for row in 0..std.num.min<u64>(BAND_ROWS, height - top) {
+            let start = (top + row) * stride
+            resolve(band, row, mut img.pixels.slice_mut(start, start + width * 4))
+        }
+        top = top + BAND_ROWS
+    }
+    img
+}

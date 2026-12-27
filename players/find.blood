@@ -1,0 +1,67 @@
+namespace nmsr.players
+
+pub struct Player {
+    pub model: Option<nmsr.parts.Model>
+    pub skin: Vec<u8>
+    pub cape: Option<Vec<u8>>
+    pub is_fallback: bool = false
+}
+
+pub shareable service Players {
+    fn find(entry: nmsr.request.Entry, wanted: Option<nmsr.parts.Model>) -> Player fails { Error };
+}
+
+pub layer FromMojang(move directory: Directory): Players needs { Online } {
+    let d: Directory = move directory
+
+    fn find(entry: nmsr.request.Entry, wanted: Option<nmsr.parts.Model>) -> Player fails { Error } {
+        find_or_default(d, entry, wanted)?
+    }
+}
+
+priv fn wear(d: Directory, profile: Profile) -> Player needs { Online } fails { Error } {
+    let skin = fetch_texture(d, profile.skin)?
+    let cape: Option<Vec<u8>> = if profile.cape is .Some(sheet) { .Some(fetch_texture(d, sheet)?) } else { .None }
+    Player { model: .Some(if profile.is_slim { .Alex } else { .Steve }), skin, cape }
+}
+
+priv fn find_player(d: Directory, id: std.Uuid, is_bedrock: bool) -> Player needs { Online } fails { Error } {
+    if cached_profile(d.cache, id.text()) is .Some(profile) { return wear(d, profile)? }
+    let profile = if is_bedrock { fetch_bedrock_profile(d, id)? } else { fetch_java_profile(d, id)? }
+    save_profile(d.cache, id.text(), profile)
+    wear(d, profile)?
+}
+
+priv fn find_exact(d: Directory, entry: nmsr.request.Entry) -> Player needs { Online } fails { Error } {
+    match entry {
+        .PlayerName(name) => find_player(d, find_uuid(d, name)?, false)?
+        .PlayerUuid(id) => find_player(d, id, false)?
+        .OfflineUuid(id) => {
+            if !d.mojang.allows_offline { fail Error.OfflineRefused { id: id.text() } }
+            find_player(d, id, false)?
+        }
+        .BedrockUuid(id) => find_player(d, id, true)?
+        .TextureHash(hash) | .DefaultSkin(hash) => {
+            Player { model: .None, skin: fetch_texture(d, hash_sheet(d, hash))?, cape: .None }
+        }
+        .Upload { skin, cape } => Player { model: .None, skin: skin.clone(), cape: cape.clone() }
+    }
+}
+
+priv fn stand_in(entry: nmsr.request.Entry) -> Option<std.Uuid> needs { std.sys.Random } {
+    match entry {
+        .PlayerUuid(id) | .OfflineUuid(id) | .BedrockUuid(id) => .Some(id)
+        .PlayerName(_) => .Some(std.Uuid.v4() ?? std.Uuid.nil())
+        .TextureHash(_) | .DefaultSkin(_) | .Upload { .. } => .None
+    }
+}
+
+pub fn find_or_default(d: Directory, entry: nmsr.request.Entry, wanted: Option<nmsr.parts.Model>) -> Player needs { Online } fails { Error } {
+    find_exact(d, entry) catch { e => {
+        if !d.mojang.falls_back { fail e }
+        let .Some(id) = stand_in(entry) else { fail e }
+        let is_slim = if wanted is .Some(model) { model == nmsr.parts.Model.Alex } else { is_slim_by_default(id) }
+        let skin = fetch_texture(d, hash_sheet(d, default_skin(id, is_slim)))?
+        Player { model: .Some(if is_slim { .Alex } else { .Steve }), skin, cape: .None, is_fallback: true }
+    } }
+}

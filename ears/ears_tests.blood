@@ -1,0 +1,145 @@
+namespace nmsr.ears
+
+priv fn open(name: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    image.decode(std.sys.Fs.read("fixtures/ears/$name.png")?, image.Caps.default())?
+}
+
+priv fn features_of(name: str) -> Features needs { std.sys.Fs } fails { std.sys.IoError, image.Error, Error, std.NotFound } {
+    parse(open(name)?)? ?? fail std.NotFound {}
+}
+
+priv fn check_same(actual: image.Image, name: str) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let expected = open(name)?
+    assert (actual.w, actual.h) == (expected.w, expected.h)
+    let wrong: Vec<str> = []
+    for y in 0..expected.h {
+        for x in 0..expected.w {
+            if nmsr.skin.argb_at(actual, x, y) != nmsr.skin.argb_at(expected, x, y) { wrong.push("$name $x,$y") }
+        }
+    }
+    assert wrong == []
+}
+
+test "binary features are read from a skin" {
+    provide { std.sys.SystemFs } {
+        assert features_of("ears_v1_nickac_sample")? == Features {
+            ear_mode: .Around
+            protrusions: .Claws
+            tail: .Some(Tail { mode: .Down, segments: 2, bends: [-10.0, -14.285715, 0.0, 0.0] })
+            snout: .Some(Snout { offset: 1, width: 4, height: 2, depth: 2 })
+            cape: true
+        }
+        let extended = features_of("ears_v1_extended_features")?
+        assert extended.leg_mode == .DigitigradeFull
+        assert extended.protrusions == .ClawsAndDoubleHalo
+        assert extended.wing == .Some(Wing { mode: .Flat, animation: .NoFlight })
+        let .Some(tail) = extended.tail else { fail std.NotFound {} }
+        assert tail.mode == .StarOverlap && tail.segments == 2 && !tail.animate && tail.swap_jacket
+    }
+}
+
+test "painted features are read from a skin" {
+    provide { std.sys.SystemFs } {
+        assert features_of("aa7e0904a404417b944d909b994f3abb")? == Features {
+            ear_mode: .Around
+            tail: .Some(Tail { mode: .Vertical, segments: 1, bends: [14.765625, 0.0, 0.0, 0.0] })
+            snout: .Some(Snout { offset: 0, width: 4, height: 2, depth: 2 })
+            chest_size: 0.40625
+        }
+        assert features_of("ears_v0_sample_tail_3_down_30_-30_60")?.tail == .Some(Tail {
+            mode: .Down
+            segments: 3
+            bends: [30.234375, -29.53125, 60.46875, 0.0]
+        })
+        assert features_of("ears-wing-flat")?.wing == .Some(Wing { mode: .Flat })
+        assert features_of("ears_v0_flight_only")?.wing == .Some(Wing { mode: .SymmetricDual, animation: .FlightOnly })
+        let busy = features_of("ears_v0_sample_ear_out_front_claws_horn_tail_back_3_snout_4x3x4-0,2_wings_symmetric_dual_normal")?
+        assert busy.ear_mode == .Out && busy.ear_anchor == .Front && busy.protrusions == .ClawsAndHorn
+        assert busy.snout == .Some(Snout { offset: 2, width: 4, height: 3, depth: 4 })
+    }
+}
+
+test "a skin without Ears data has no features" {
+    provide { std.sys.SystemFs } {
+        assert parse(open("notch_original")?)? == .None
+        assert parse(open("notch_upgraded")?)? == .None
+        assert read_alfalfa(open("notch_upgraded")?)? is .None
+    }
+}
+
+test "hidden data holds the cape, the wings and the areas to erase" {
+    provide { std.sys.SystemFs } {
+        let skin = open("ears_v1_nickac_sample")?
+        let .Some(hidden) = read_alfalfa(skin)? else { fail std.NotFound {} }
+        assert hidden.wing is .None
+        assert erase_areas(hidden)? == [
+            nmsr.skin.Area { x: 49, y: 8, w: 7, h: 8 },
+            nmsr.skin.Area { x: 32, y: 8, w: 7, h: 8 },
+            nmsr.skin.Area { x: 42, y: 13, w: 4, h: 2 },
+            nmsr.skin.Area { x: 32, y: 38, w: 7, h: 10 },
+        ]
+        let .Some(cape) = hidden.cape else { fail std.NotFound {} }
+        let decoded = image.decode(cape, image.Caps.default())?
+        assert (decoded.w, decoded.h) == (20, 16)
+        erase(mut skin)?
+        check_same(skin, "ears_v1_nickac_sample_erased")?
+    }
+}
+
+test "digitigrade legs are lifted out of the skin" {
+    provide { std.sys.SystemFs } {
+        for version in ["v0", "v1"] {
+            for kind in ["partial", "full"] {
+                let base = "ears_${version}_digitigrade_$kind"
+                let plain = open("${base}_original")?
+                let features = features_of("${base}_original")?
+                let .Some(lifted) = displaced_skin(plain, features.leg_mode) else { fail std.NotFound {} }
+                check_same(lifted, "${base}_displaced")?
+
+                let glowing = open("${base}_emissive_original")?
+                let .Some(palette) = emissive_palette(glowing)? else { fail std.NotFound {} }
+                let .Some(split) = displaced_skin(glowing, features.leg_mode) else { fail std.NotFound {} }
+                let glow = split_emissive(mut split, palette)
+                check_same(split, "${base}_emissive_displaced")?
+                check_same(glow, "${base}_emissive_emissive_displaced")?
+            }
+        }
+    }
+}
+
+test "textures match the reference library" {
+    provide { std.sys.SystemFs } {
+        let glowing = open("emissive-before")?
+        let .Some(palette) = emissive_palette(glowing)? else { fail std.NotFound {} }
+        let glow = split_emissive(mut glowing, palette)
+        check_same(glowing, "emissive-after")?
+        check_same(glow, "emissive-remainder")?
+
+        check_same(mojang_cape(open("creeper_cape_ears")?), "creeper_cape_ears_processed")?
+
+        for version in ["v0", "v1"] {
+            let skin = open("ears_${version}_tail_swap_original")?
+            swap_jacket_and_tail(mut skin)
+            check_same(skin, "ears_${version}_tail_swap_swapped")?
+        }
+
+        let legged = open("five_attachment_original")?
+        strip_alpha(mut legged, .DigitigradePartial)
+        check_same(legged, "five_attachment_thermite_alpha_stripped")?
+
+        for (from, to) in [("ears_v1_nickac_sample", "ears_v1_nickac_alpha_stripped"), ("notch_upgraded_hd", "notch_upgraded_alpha_stripped_hd")] {
+            let skin = open(from)?
+            strip_alpha(mut skin, .Plantigrade)
+            check_same(skin, to)?
+        }
+    }
+}
+
+test "old skins are upgraded to the current layout" {
+    provide { std.sys.SystemFs } {
+        for (from, to) in [("notch_original", "notch_upgraded"), ("mister_fix_original", "mister_fix_upgraded"), ("mister_fix_original_x256", "mister_fix_upgraded_x256")] {
+            check_same(nmsr.skin.upgrade_legacy(open(from)?), to)?
+        }
+        check_same(nmsr.skin.upgrade_legacy(open("notch_upgraded")?), "notch_upgraded")?
+    }
+}

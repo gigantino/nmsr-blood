@@ -1,0 +1,58 @@
+namespace nmsr.fetch
+
+pub bundle Online = { http.Client, std.sys.Clock }
+
+pub const AGENT: str = "NMSR-as-a-Service/0.1.0"
+
+priv const LONGEST_WAIT_NS: u64 = 30000000000
+priv const LARGEST_ANSWER: u64 = 4194304
+priv const CONNECT_MS: u64 = 10000
+
+pub struct Error { pub reason: str }
+
+pub struct Fetcher {
+    agent: str
+    timeout_ms: u64
+    retries: u64
+    limiter: ratelimit.AtomicLimiter
+}
+
+pub fn Fetcher.new(agent: str, per_second: u64, timeout_seconds: u64, retries: u64) -> Fetcher {
+    let rate = std.num.max<u64>(per_second, 1)
+    Fetcher {
+        agent: agent.clone()
+        timeout_ms: timeout_seconds * 1000
+        retries
+        limiter: ratelimit.AtomicLimiter.new(ratelimit.Config.per_second(rate, rate))
+    }
+}
+
+priv fn wait_turn(f: Fetcher) needs { std.sys.Clock } fails { Error } {
+    match f.limiter.reserve(std.sys.Clock.now(), LONGEST_WAIT_NS) {
+        .Reserved(slot) => std.sys.Clock.sleep(std.time.nanos(slot.wait_ns))
+        .Denied { .. } | .ExceedsBurst => fail Error { reason: "too many requests are waiting" }
+    }
+}
+
+priv fn order(f: Fetcher, url: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let limits = http.ClientTimeout {
+        connect_ms: CONNECT_MS
+        headers_ms: f.timeout_ms
+        total_ms: f.timeout_ms
+        idle_ms: f.timeout_ms
+    }
+    http.ClientRequest.get(url).with_header("user-agent", f.agent)?.with_timeout(limits).with_max_response_bytes(LARGEST_ANSWER)
+}
+
+pub fn Fetcher.get(f: Fetcher, url: str) -> http.ClientResponse needs { Online } fails { Error } {
+    let tries = 0u64
+    loop {
+        wait_turn(f)?
+        let request = order(f, url) catch { _ => fail Error { reason: "contact_info can't be sent as a header" } }
+        return http.Client.execute(request) catch { e => {
+            if tries >= f.retries { fail Error { reason: e.describe() } }
+            tries = tries + 1
+            continue
+        } }
+    }
+}

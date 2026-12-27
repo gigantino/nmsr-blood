@@ -1,0 +1,33 @@
+namespace nmsr.request
+
+priv fn allowed_mode(name: str, limits: Limits) -> Mode fails { Error } {
+    let mode = Mode.parse(name) ?? fail Error.UnknownMode { name: name.clone() }
+    if limits.modes.contains(mode) { fail Error.UnknownMode { name: name.clone() } }
+    mode
+}
+
+priv fn query_pairs(query: str) -> Vec<(str, str)> fails { Error } {
+    http.parse_query_pairs(query) catch {
+        http.QueryError.MalformedQuery { detail, .. } => fail Error.BadQuery { reason: detail }
+        http.QueryError.InvalidField { name, detail } => fail Error.BadQuery { reason: "$name: $detail" }
+        _ => fail Error.BadQuery { reason: "malformed" }
+    }
+}
+
+pub fn Request.from_url(mode: str, entry: str, query: str, limits: Limits) -> Request fails { Error } {
+    let chosen = allowed_mode(mode, limits)?
+    let wanted = Entry.parse(entry)?
+    let pairs = query_pairs(query)?
+    let params = read_params(pairs) catch { e => fail Error.BadQuery { reason: "${e.field}: ${e.reason}" } }
+    let r = Request.new(chosen, move wanted, move params)?
+    r.restrict(limits)
+    r
+}
+
+pub fn Request.from_upload(mode: str, content_type: str, body: [u8], limits: Limits) -> Request fails { Error } {
+    let chosen = allowed_mode(mode, limits)?
+    let (entry, params) = read_upload(content_type, body)?
+    let r = Request.new(chosen, move entry, move params)?
+    r.restrict(limits)
+    r
+}

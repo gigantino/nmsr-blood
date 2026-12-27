@@ -1,0 +1,78 @@
+namespace nmsr.ears
+
+@derive(Copy, Eq, Show)
+pub enum EarMode { None, Above, Sides, Behind, Around, Floppy, Cross, Out, Tall, TallCross }
+
+@derive(Copy, Eq, Show)
+pub enum EarAnchor { Center, Front, Back }
+
+@derive(Copy, Eq, Show)
+pub enum LegMode { Plantigrade, DigitigradePartial, DigitigradeFull }
+
+@derive(Copy, Eq, Show)
+pub enum Protrusions { None, Horn, Claws, ClawsAndHorn, Halo, DoubleHalo, ClawsAndHalo, ClawsAndDoubleHalo }
+
+@derive(Copy, Eq, Show)
+pub enum TailMode { None, Down, Back, Up, Vertical, Cross, CrossOverlap, Star, StarOverlap }
+
+@derive(Copy, Eq, Show)
+pub enum WingMode { None, SymmetricDual, SymmetricSingle, AsymmetricL, AsymmetricR, AsymmetricDual, Flat }
+
+@derive(Copy, Eq, Show)
+pub enum WingAnimation { Normal, None, NoFlight, FlightOnly }
+
+@derive(Copy, Eq, Show)
+pub struct Tail {
+    pub mode: TailMode
+    pub segments: u8 = 0
+    pub bends: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub animate: bool = true
+    pub swap_jacket: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Snout {
+    pub offset: u8
+    pub width: u8
+    pub height: u8
+    pub depth: u8
+}
+
+@derive(Copy, Eq, Show)
+pub struct Wing {
+    pub mode: WingMode
+    pub animation: WingAnimation = .Normal
+}
+
+@derive(Copy, Eq, Show)
+pub struct Features {
+    pub ear_mode: EarMode = .None
+    pub ear_anchor: EarAnchor = .Center
+    pub tail: Option<Tail> = .None
+    pub snout: Option<Snout> = .None
+    pub wing: Option<Wing> = .None
+    pub protrusions: Protrusions = .None
+    pub leg_mode: LegMode = .Plantigrade
+    pub chest_size: f32 = 0.0
+    pub cape: bool = false
+    pub emissive: bool = false
+}
+
+pub fn Protrusions.has_claws(p: Protrusions) -> bool {
+    p is .Claws | .ClawsAndHorn | .ClawsAndHalo | .ClawsAndDoubleHalo
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    MissingMagicPixel { index: u32 }
+    MissingPixel { x: u32, y: u32 }
+    Truncated { reading: str }
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .MissingMagicPixel(index) => "Invalid pixel location: (idx: $index)"
+        .MissingPixel { x, y } => "Invalid Alfalfa pixel position: ($x, $y)"
+        .Truncated(reading) => "IO error (failed to fill whole buffer): $reading"
+    }
+}

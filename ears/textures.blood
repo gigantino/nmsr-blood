@@ -1,0 +1,42 @@
+namespace nmsr.ears
+
+pub fn mojang_cape(move cape: image.Image) -> image.Image {
+    if cape.w == 64 && cape.h == 32 { return cape }
+    let out = nmsr.skin.blank(64, 32)
+    nmsr.skin.paste(mut out, cape, nmsr.skin.Area { x: 0, y: 0, w: 20, h: 16 }, 1, 1)
+    nmsr.skin.paste(mut out, cape, nmsr.skin.Area { x: 10, y: 0, w: 20, h: 16 }, 12, 1)
+    nmsr.skin.paste(mut out, cape, nmsr.skin.Area { x: 0, y: 0, w: 1, h: 16 }, 0, 1)
+    nmsr.skin.paste(mut out, cape, nmsr.skin.Area { x: 9, y: 0, w: 1, h: 16 }, 11, 1)
+    nmsr.skin.paste(mut out, cape, nmsr.skin.Area { x: 0, y: 0, w: 10, h: 1 }, 1, 0)
+    nmsr.skin.paste(mut out, cape, nmsr.skin.Area { x: 10, y: 15, w: 10, h: 1 }, 11, 0)
+    out
+}
+
+pub fn emissive_palette(skin: image.Image) -> Option<Vec<u32>> fails { Error } {
+    let .Some(features) = parse(skin)? else { return .None }
+    if !features.emissive { return .None }
+    let out: Vec<u32> = []
+    for x in 52u32..56 {
+        for y in 32u32..36 {
+            let argb = nmsr.skin.argb_at(skin, x, y) ?? 0
+            if (argb >> 24) > 0 { out.push(argb & 0x00FF_FFFF) }
+        }
+    }
+    if out.len() == 0 { return .None }
+    .Some(out)
+}
+
+pub fn split_emissive(mut texture: image.Image, palette: Vec<u32>) -> image.Image {
+    let glow = nmsr.skin.blank(texture.w, texture.h)
+    for y in 0..texture.h {
+        for x in 0..texture.w {
+            let argb = nmsr.skin.argb_at(texture, x, y) ?? 0
+            let rgb = argb & 0x00FF_FFFF
+            if (argb >> 24) > 0 && palette.contains(rgb) {
+                nmsr.skin.put(mut glow, x, y, 0xFF00_0000 | rgb)
+                nmsr.skin.put(mut texture, x, y, 0)
+            }
+        }
+    }
+    glow
+}

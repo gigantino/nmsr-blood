@@ -1,0 +1,194 @@
+namespace nmsr.render
+
+priv struct Band {
+    width: u64
+    rows: u64
+    samples: u64
+    offsets: [[i64; 2]; 16]
+    color: Vec<u32>
+    depth: Vec<f32>
+}
+
+priv fn new_band(width: u64, rows: u64, samples: u64) -> Band {
+    let count = width * rows * samples
+    Band { width, rows, samples, offsets: sample_offsets(samples.to_u32()), color: Vec.filled<u32>(count, 0), depth: Vec.filled<f32>(count, 1.0) }
+}
+
+priv fn wipe(mut band: Band) {
+    for c in mut band.color { c = 0 }
+    for d in mut band.depth { d = 1.0 }
+}
+
+@derive(Copy)
+priv struct Reach {
+    first: i64
+    last: i64
+}
+
+priv fn narrow(reach: Reach, value: i64, step: i64) -> Reach {
+    if step > 0 {
+        if value >= 0 { return reach }
+        return Reach { first: std.num.max<i64>(reach.first, (step - 1 - value) / step), last: reach.last }
+    }
+    if value < 0 { return Reach { first: 0, last: -1 } }
+    if step == 0 { return reach }
+    Reach { first: reach.first, last: std.num.min<i64>(reach.last, value / -step) }
+}
+
+priv fn to_byte(value: f32) -> u32 { (value + 0.5).to_u8().to_u32() }
+
+priv fn pack(r: u32, g: u32, b: u32, a: u32) -> u32 { r | g << 8 | b << 16 | a << 24 }
+
+priv fn blend(over: Color, under: u32) -> u32 {
+    let keep = 1.0 - over.a / 255.0
+    pack(
+        to_byte(over.r + (under & 255).to_f32() * keep),
+        to_byte(over.g + (under >> 8 & 255).to_f32() * keep),
+        to_byte(over.b + (under >> 16 & 255).to_f32() * keep),
+        to_byte(over.a + (under >> 24).to_f32() * keep),
+    )
+}
+
+priv fn lit(color: Color, light: f32) -> Color {
+    Color { r: color.r * light, g: color.g * light, b: color.b * light, a: color.a }
+}
+
+@derive(Copy)
+priv struct Spot {
+    x: f64
+    y: f64
+}
+
+priv const PIXEL_CENTER: Spot = Spot { x: 0.0, y: 0.0 }
+
+priv fn middle_of(mask: u32, offsets: [[i64; 2]; 16]) -> Spot {
+    let x = 0i64
+    let y = 0i64
+    let count = 0i64
+    for s in 0u64..16 {
+        if mask & 1u32 << s.to_u32() == 0 { continue }
+        x = x + offsets[s][0]
+        y = y + offsets[s][1]
+        count = count + 1
+    }
+    if count == 0 { return PIXEL_CENTER }
+    Spot { x: x.to_f64() / (count * 16).to_f64(), y: y.to_f64() / (count * 16).to_f64() }
+}
+
+@overflow(wrap)
+priv fn fill(mut band: Band, from_row: i64, t: Triangle, paint: Paint, keeps_depth: bool) {
+    let first_row = std.num.max<i64>(t.top, from_row)
+    let last_row = std.num.min<i64>(t.bottom, from_row + band.rows.to_i64() - 1)
+    let samples = band.samples
+    let every: u32 = if samples == 16 { 0xFFFF } else { (1u32 << samples.to_u32()) - 1 }
+    let known = u64.MAX
+    let color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    let solid: u32 = 0
+    let is_solid = false
+    let y = first_row
+    while y <= last_row {
+        let e0 = t.edges[0].start + t.edges[0].down * y
+        let e1 = t.edges[1].start + t.edges[1].down * y
+        let e2 = t.edges[2].start + t.edges[2].down * y
+        let touched = Reach { first: 0, last: band.width.to_i64() - 1 }
+        touched = narrow(touched, e0 + t.edges[0].high, t.edges[0].across)
+        touched = narrow(touched, e1 + t.edges[1].high, t.edges[1].across)
+        touched = narrow(touched, e2 + t.edges[2].high, t.edges[2].across)
+        let covered = narrow(touched, e0 + t.edges[0].low, t.edges[0].across)
+        covered = narrow(covered, e1 + t.edges[1].low, t.edges[1].across)
+        covered = narrow(covered, e2 + t.edges[2].low, t.edges[2].across)
+        let fy = y.to_f64()
+        let row_at = (y - from_row).to_u64() * band.width
+        let x = touched.first
+        while x <= touched.last {
+            let fx = x.to_f64()
+            let mask = every
+            let spot = PIXEL_CENTER
+            if x < covered.first || x > covered.last {
+                mask = 0
+                let p0 = e0 + t.edges[0].across * x
+                let p1 = e1 + t.edges[1].across * x
+                let p2 = e2 + t.edges[2].across * x
+                for s in 0..samples {
+                    if ((p0 + t.edges[0].offsets[s]) | (p1 + t.edges[1].offsets[s]) | (p2 + t.edges[2].offsets[s])) >= 0 {
+                        mask = mask | 1u32 << s.to_u32()
+                    }
+                }
+                if mask != every { spot = middle_of(mask, band.offsets) }
+            }
+            let at = (row_at + x.to_u64()) * samples
+            let z = t.depth.start + t.depth.across * fx + t.depth.down * fy
+            for s in 0..samples {
+                if (z + t.lifts[s]).to_f32() > band.depth[at + s] { mask = mask & ~(1u32 << s.to_u32()) }
+            }
+            if mask != 0 {
+                let sx = fx + spot.x
+                let sy = fy + spot.y
+                let w = 1.0 / (t.q.start + t.q.across * sx + t.q.down * sy)
+                let u = (t.u.start + t.u.across * sx + t.u.down * sy) * w
+                let v = (t.v.start + t.v.across * sx + t.v.down * sy) * w
+                if paint.is_smooth {
+                    color = lit(smooth(paint, u, v), t.light)
+                    is_solid = false
+                } else {
+                    let texel = nearest(paint, u, v)
+                    if texel != known {
+                        known = texel
+                        color = lit(paint.texels[texel], t.light)
+                        is_solid = color.a >= 255.0
+                        solid = pack(to_byte(color.r), to_byte(color.g), to_byte(color.b), 255)
+                    }
+                }
+                if color.a > 0.0 {
+                    for s in 0..samples {
+                        if mask & 1u32 << s.to_u32() != 0 {
+                            band.color[at + s] = if is_solid { solid } else { blend(color, band.color[at + s]) }
+                            if keeps_depth { band.depth[at + s] = (z + t.lifts[s]).to_f32() }
+                        }
+                    }
+                }
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+priv fn unpremultiplied(channel: u32, share: f32) -> u8 { (channel.to_f32() / share).to_u8() }
+
+@overflow(wrap)
+priv fn resolve(band: Band, row: u64, mut out: [u8]) {
+    let samples = band.samples
+    let half = (samples / 2).to_u32()
+    let count = samples.to_u32()
+    for x in 0..out.len() / 4 {
+        let at = (row * band.width + x) * samples
+        let first = band.color[at]
+        let is_even = true
+        for s in 1..samples { if band.color[at + s] != first { is_even = false } }
+        if is_even && first == 0 { continue }
+        let r = first & 255
+        let g = first >> 8 & 255
+        let b = first >> 16 & 255
+        let a = first >> 24
+        if !is_even {
+            for s in 1..samples {
+                let c = band.color[at + s]
+                r = r + (c & 255)
+                g = g + (c >> 8 & 255)
+                b = b + (c >> 16 & 255)
+                a = a + (c >> 24)
+            }
+            r = (r + half) / count
+            g = (g + half) / count
+            b = (b + half) / count
+            a = (a + half) / count
+        }
+        if a == 0 { continue }
+        let share = a.to_f32() / 255.0
+        out[x * 4] = unpremultiplied(r, share)
+        out[x * 4 + 1] = unpremultiplied(g, share)
+        out[x * 4 + 2] = unpremultiplied(b, share)
+        out[x * 4 + 3] = a.to_u8()
+    }
+}

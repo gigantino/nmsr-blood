@@ -1,0 +1,73 @@
+namespace nmsr.skin
+
+@derive(Copy, Eq, Show)
+pub struct Area {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+}
+
+pub fn blank(w: u32, h: u32) -> image.Image {
+    image.Image { w, h, pixels: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0) }
+}
+
+priv fn offset_of(img: image.Image, x: u32, y: u32) -> Option<u64> {
+    if x >= img.w || y >= img.h { return .None }
+    .Some((y.to_u64() * img.w.to_u64() + x.to_u64()) * 4)
+}
+
+pub fn argb_at(img: image.Image, x: u32, y: u32) -> Option<u32> {
+    let at = offset_of(img, x, y)?
+    let p = img.pixels.view_of()[at..at + 4]
+    .Some(p[3].to_u32() << 24 | p[0].to_u32() << 16 | p[1].to_u32() << 8 | p[2].to_u32())
+}
+
+pub fn put(mut img: image.Image, x: u32, y: u32, argb: u32) {
+    let .Some(at) = offset_of(img, x, y) else { return }
+    img.pixels[at] = (argb >> 16).to_u8()
+    img.pixels[at + 1] = (argb >> 8).to_u8()
+    img.pixels[at + 2] = argb.to_u8()
+    img.pixels[at + 3] = (argb >> 24).to_u8()
+}
+
+pub fn set_alpha(mut img: image.Image, x: u32, y: u32, alpha: u8) {
+    let .Some(at) = offset_of(img, x, y) else { return }
+    img.pixels[at + 3] = alpha
+}
+
+pub fn clear(mut img: image.Image, area: Area) {
+    for y in area.y..area.y + area.h {
+        for x in area.x..area.x + area.w {
+            put(mut img, x, y, 0)
+        }
+    }
+}
+
+pub fn crop(img: image.Image, area: Area) -> image.Image {
+    let x0 = std.num.min<u32>(area.x, img.w)
+    let y0 = std.num.min<u32>(area.y, img.h)
+    let w = std.num.min<u32>(area.w, img.w - x0)
+    let h = std.num.min<u32>(area.h, img.h - y0)
+    let out = blank(w, h)
+    paste(mut out, img, Area { x: x0, y: y0, w, h }, 0, 0)
+    out
+}
+
+pub fn paste(mut dst: image.Image, src: image.Image, from: Area, x: u32, y: u32) {
+    for dy in 0..from.h {
+        for dx in 0..from.w {
+            if argb_at(src, from.x + dx, from.y + dy) is .Some(argb) {
+                put(mut dst, x + dx, y + dy, argb)
+            }
+        }
+    }
+}
+
+pub fn flip_vertical(img: image.Image) -> image.Image {
+    let out = blank(img.w, img.h)
+    for y in 0..img.h {
+        paste(mut out, img, Area { x: 0, y, w: img.w, h: 1 }, 0, img.h - 1 - y)
+    }
+    out
+}

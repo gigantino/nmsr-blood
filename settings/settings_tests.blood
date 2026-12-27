@@ -1,0 +1,36 @@
+namespace nmsr.settings
+
+test "an empty file gives the usual settings" {
+    provide { std.sys.Env.Test } {
+        let s = read("")?
+        assert s.server.port == 8080 && s.server.address == "0.0.0.0"
+        assert s.mojang.requests_per_second == 10 && s.samples == 4
+        assert s.caching.players_for == std.time.seconds(54000)
+        assert s.limits.has_armor && s.notes.is_empty()
+    }
+}
+
+test "the file is read and the environment wins over it" {
+    let file = "[server]\nport = 9000\n[caching]\nresolve_cache_duration = \"1h 30m\"\n[caching.cache_biases]\nad4569f3-7576-4376-a7c7-8e8cfcd9b832 = \"2 days\"\nNickAc = \"CacheIndefinitely\"\n[mojank]\nsession_server = \"http://127.0.0.1:9/\"\n[rendering]\nsample_count = 1\nuse_smaa = true\n[features]\ndisabled_modes = [\"cape\"]\ndisabled_features = [\"ears\", \"hat\"]\n"
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("NMSR_SERVER_ADDRESS", "127.0.0.1")
+        std.sys.Env.Test.set("NMSR_MOJANK_SESSION_SERVER_RATE_LIMIT", "3")
+        let s = read(file)?
+        assert s.server.port == 9000 && s.server.address == "127.0.0.1"
+        assert s.caching.players_for == std.time.seconds(5400)
+        assert s.caching.kept[0].keep == .For(std.time.seconds(172800)) && s.caching.kept[1].keep == .Forever
+        assert s.mojang.session_server == "http://127.0.0.1:9" && s.mojang.names_per_second == 3
+        assert s.samples == 4 && s.notes.len() == 1
+        assert s.limits.modes == [nmsr.request.Mode.Cape] && s.limits.features.has(.Ears)
+    }
+}
+
+test "a wrong value names its setting" {
+    provide { std.sys.Env.Test } {
+        let reason = try {
+            let _ = read("[server]\nport = \"high\"\n")?
+            "accepted"
+        } catch { e => e.text }
+        assert reason == "[server] port should be a whole number up to 65535"
+    }
+}

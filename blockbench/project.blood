@@ -1,0 +1,66 @@
+namespace nmsr.blockbench
+
+@derive(Copy)
+pub enum Error {
+    MissingTexture { texture: nmsr.parts.Texture }
+    BadImage(image.Error)
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .MissingTexture(texture) => "Failed to find texture id for ${texture.key()}"
+        .BadImage(inner) => "Failed to create png: ${nmsr.skin.why(inner)}"
+    }
+}
+
+pub struct Project {
+    pub parts: Vec<nmsr.parts.Part>
+    pub textures: Map<nmsr.parts.Texture, image.Image>
+}
+
+priv fn textures_on(parts: Vec<nmsr.parts.Part>) -> Vec<nmsr.parts.Texture> {
+    let used: Vec<nmsr.parts.Texture> = Vec.from_fn(parts.len(), { i => parts[i].texture })
+    used.sort()
+    used.dedup()
+    used
+}
+
+priv fn picture_of(texture: nmsr.parts.Texture, id: u64, img: image.Image) -> Picture fails { Error } {
+    let name = "${texture.key()}.png"
+    let png = image.png_encode(img) catch { e => fail Error.BadImage(e) }
+    Picture {
+        uuid: id_of("texture $name")
+        name
+        id
+        path: ""
+        mode: "bitmap"
+        visible: true
+        saved: false
+        source: "data:image/png;base64,${std.enc.base64_str(png, .Standard)}"
+    }
+}
+
+pub fn Project.text(project: Project) -> str fails { Error } {
+    let parts = project.parts.clone()
+    let groups = group_up(mut parts)
+    let used = textures_on(parts)
+    let resolution = Resolution { width: 0, height: 0 }
+    let textures: Vec<Picture> = []
+    for texture in used {
+        let img = project.textures.get_view(texture) ?? fail Error.MissingTexture { texture }
+        textures.push(picture_of(texture, textures.len(), img)?)
+        if img.w * img.h > resolution.width * resolution.height { resolution = Resolution { width: img.w, height: img.h } }
+    }
+    let elements: Vec<Element> = []
+    for i in 0..parts.len() {
+        let texture = used.binary_search(parts[i].texture) ?? fail Error.MissingTexture { texture: parts[i].texture }
+        elements.push(element_of(parts, i, texture, resolution))
+    }
+    std.json.encode(File {
+        meta: Meta { format_version: "4.5", model_format: "free", box_uv: false }
+        resolution
+        elements
+        textures
+        outliner: children_of(groups, 0, parts)
+    })
+}

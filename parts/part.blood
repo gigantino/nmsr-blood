@@ -1,0 +1,106 @@
+namespace nmsr.parts
+
+pub enum Shape {
+    Cube { uvs: BoxUv }
+    Quad { size: math.Vec3, uv: FaceUv, normal: math.Vec3 }
+    Group { parts: Vec<Part> }
+}
+
+pub struct Part {
+    pub shape: Shape
+    pub transform: math.Transform
+    pub texture: Texture
+    pub name: str
+    pub groups: Vec<str>
+    pub pivot: Option<math.Vec3>
+}
+
+pub fn Part.cube(texture: Texture, name: view str, at: [i32; 3], size: [u32; 3], move uvs: BoxUv) -> Part {
+    Part {
+        shape: .Cube(uvs)
+        transform: math.Transform.from_scale_rotation_translation(
+            math.Vec3.new(size[0].to_f32(), size[1].to_f32(), size[2].to_f32()),
+            math.Quat.IDENTITY,
+            math.Vec3.new(at[0].to_f32(), at[1].to_f32(), at[2].to_f32()),
+        )
+        texture
+        name: name.to_owned()
+        groups: []
+        pivot: .None
+    }
+}
+
+pub fn Part.quad(texture: Texture, name: view str, at: math.Vec3, size: math.Vec3, uv: FaceUv, normal: math.Vec3) -> Part {
+    Part {
+        shape: .Quad { size, uv, normal }
+        transform: math.Transform.from_translation(at)
+        texture
+        name: name.to_owned()
+        groups: []
+        pivot: .None
+    }
+}
+
+pub fn Part.group(texture: Texture, name: view str, move parts: Vec<Part>) -> Part {
+    Part {
+        shape: .Group(parts)
+        transform: math.Transform.IDENTITY
+        texture
+        name: name.to_owned()
+        groups: []
+        pivot: .None
+    }
+}
+
+pub fn Part.position(part: Part) -> math.Vec3 { part.transform.translation }
+
+pub fn Part.size(part: Part) -> math.Vec3 {
+    match part.shape {
+        .Quad { size, .. } => size
+        _ => {
+            let axes = part.transform.matrix3()
+            math.Vec3.new(axes.x_axis.length(), axes.y_axis.length(), axes.z_axis.length())
+        }
+    }
+}
+
+pub fn Part.point(part: Part, x: f32, y: f32, z: f32) -> math.Vec3 {
+    part.position().add(part.size().mul(math.Vec3.new(x, y, z)))
+}
+
+pub fn Part.grow(mut part: Part, amount: math.Vec3) {
+    part.transform = math.Transform.from_scale_rotation_translation(
+        part.size().add(amount.scale(2.0)),
+        math.Quat.IDENTITY,
+        part.position().sub(amount),
+    )
+}
+
+pub fn Part.apply(mut part: Part, change: math.Transform) {
+    part.transform = change.mul(part.transform)
+    if part.shape is .Quad { size, uv, normal } {
+        part.shape = .Quad { size, uv, normal: change.transform_vector3(normal) }
+    }
+}
+
+pub fn Part.translate(mut part: Part, by: math.Vec3) {
+    part.apply(math.Transform.from_translation(by))
+}
+
+pub fn rotation(x: f32, y: f32, z: f32) -> math.Transform {
+    let to_radians: f32 = std.f32.PI / 180.0
+    math.Transform.from_quat(math.Quat.from_euler(.Yxz, y * to_radians, x * to_radians, z * to_radians))
+}
+
+pub fn Part.rotate(mut part: Part, degrees: math.Vec3) {
+    part.apply(rotation(degrees.x, degrees.y, degrees.z))
+}
+
+pub fn Part.rotate_about(mut part: Part, degrees: math.Vec3, pivot: math.Vec3) {
+    part.pivot = .Some(pivot)
+    part.apply(
+        math.Transform.from_translation(pivot)
+            .mul(rotation(degrees.x, degrees.y, degrees.z))
+            .mul(math.Transform.from_translation(pivot.neg())),
+    )
+}

@@ -1,0 +1,82 @@
+namespace nmsr.web
+
+priv const LARGEST_UPLOAD: u64 = 2097152
+priv const MOST_WORKERS: u64 = 64
+priv const LONGEST_QUEUE: u64 = 1024
+priv const DRAIN_MS: u64 = 10000
+
+priv const HOME: u32 = 1
+priv const PAGE: u32 = 2
+priv const UPLOAD: u32 = 3
+priv const HOME_OPTIONS: u32 = 4
+priv const PAGE_OPTIONS: u32 = 5
+
+pub layer Pages(move site: Site): http.WorkerHandler needs { Online } {
+    let held: Site = move site
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome { .Reply(held.answer(req)) }
+}
+
+pub layer Routes: http.Exchange needs { http.WorkerHandler, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/", HOME, .Worker { max_bytes: .Some(0) })?
+        b.add_with_plan(.Get, "/*path", PAGE, .Worker { max_bytes: .Some(0) })?
+        b.add_with_plan(.Post, "/*path", UPLOAD, .Worker { max_bytes: .Some(LARGEST_UPLOAD) })?
+        b.add_with_plan(.Options, "/", HOME_OPTIONS, .Discard)?
+        b.add_with_plan(.Options, "/*path", PAGE_OPTIONS, .Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(reply) { return .Reply(finish(req, reply)) }
+        if meta.route_id is HOME_OPTIONS | PAGE_OPTIONS { return .Reply(preflight()) }
+        http.WorkerHandler.handle(meta, mut req, body)
+    }
+}
+
+pub bundle Host = { http.WorkerHandler, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+
+pub struct ServeError { pub text: str }
+
+priv fn listen(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { ServeError } {
+    let listener = std.sys.Net.listen(address, std.sys.ListenOptions {}) catch {
+        e => fail ServeError { text: "could not listen on $e" }
+    }
+    std.sys.Net.set_nonblocking(listener, true) catch { e => {
+        std.sys.Net.close_quiet(move listener)
+        fail ServeError { text: "could not listen on ${address.text()}: $e" }
+    } }
+    listener
+}
+
+priv fn run_pages(address: std.sys.SocketAddr, signals: std.sys.SignalWatcher) needs { Host, http.WorkerLane, http.SseHub } fails { ServeError } {
+    let listener = listen(address)?
+    std.sys.Stdio.eprintln("nmsr $VERSION is listening on ${address.text()}")
+    let config = http.ServerConfig { config: http.Config { max_body: LARGEST_UPLOAD }, drain_ms: DRAIN_MS }
+    let (server, handle) = http.BoundServer.from_listener(listener, http.BoundAddr.Tcp { addr: 0, port: address.port() }, config)
+    defer handle.release()
+    provide { Routes, http.Ticker.None, http.PipeLane.None } {
+        try { server.run_on_signals(signals)? } catch {
+            std.sys.IoError { kind, path } => fail ServeError { text: "the server stopped: $kind $path" }
+            _ => fail ServeError { text: "two pages share a path" }
+        }
+    }
+}
+
+pub fn serve(address: std.sys.SocketAddr) needs { Host } fails { ServeError } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => fail ServeError { text: "could not watch for signals: $e" } }
+    defer signals.close() ?? ()
+    let pool = http.WorkerPool.new(http.WorkerConfig {
+        offload: http.OffloadOptions { max_in_flight: LONGEST_QUEUE, retry_after_secs: .Some(1) }
+        workers: std.num.min<u64>(MOST_WORKERS, http.WorkerPool.max_workers())
+    }) catch { _ => fail ServeError { text: "could not start the workers" } }
+    defer pool.release()
+    provide { http.SseHub.None } {
+        scope {
+            let running = fork { pool.run() }
+            let ending = try { provide { http.WorkerLane.FromPool(pool) } { run_pages(address, signals)? } }
+            pool.close()
+            running.join()
+            ending?
+        }
+    }
+}

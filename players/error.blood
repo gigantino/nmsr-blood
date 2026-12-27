@@ -1,0 +1,29 @@
+namespace nmsr.players
+
+pub enum Error {
+    NoSuchUuid { id: str }
+    NoSuchName { name: str }
+    NoSuchTexture { hash: str }
+    NoSkin { id: str }
+    NoTextures
+    BadTextureUrl { url: str }
+    BadAnswer { reason: str }
+    NotBedrock { id: str }
+    OfflineRefused { id: str }
+    Unreachable { reason: str }
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .NoSuchUuid(id) => "Unable to find a player with the UUID $id"
+        .NoSuchName(name) => "Unable to find a player with the name \"$name\""
+        .NoSuchTexture(hash) => "The texture hash you provided ($hash) is invalid. Are you sure this texture hash comes from Mojang? You can't hash a skin and expect it to work."
+        .NoSkin(id) => "Missing skin from game profile: $id"
+        .NoTextures => "Game profile is missing the textures property"
+        .BadTextureUrl(url) => "Received invalid texture url: $url"
+        .BadAnswer(reason) => "Unable to decode game profile from json: $reason"
+        .NotBedrock(id) => "Unable to parse uuid $id into xuid"
+        .OfflineRefused(id) => "The UUID you requested ($id) has version 3 instead of version 4. Version 4 UUIDs are required for online player skins."
+        .Unreachable(reason) => "Request error: $reason"
+    }
+}

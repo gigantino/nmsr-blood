@@ -1,0 +1,85 @@
+namespace nmsr.request
+
+priv const PLAYER: str = "ad4569f3-7576-4376-a7c7-8e8cfcd9b832"
+
+priv fn asked(mode: str, query: str) -> Request fails { Error } {
+    Request.from_url(mode, PLAYER, query, Limits {})?
+}
+
+priv fn refusal(mode: str, entry: str, query: str) -> str {
+    try {
+        let _ = Request.from_url(mode, entry, query, Limits {})?
+        "accepted"
+    } catch { e => e.text() }
+}
+
+priv fn usual_without(dropped: [Feature]) -> Features {
+    EVERY_FEATURE
+        .minus(Features.of([.UnprocessedSkin, .Custom, .ExtraSettings, .Deadmau5Ears, .UpsideDown]))
+        .minus(Features.of(dropped))
+}
+
+test "features follow the mode and the query" {
+    let raw = Features.of([.UnprocessedSkin, .Ears])
+    assert asked("skin", "")?.features == raw
+    assert asked("skin", "no=shadow")?.features == raw
+    let alex = asked("skin", "alex&noshading&nolayers")?
+    assert alex.features == raw && alex.model == .Some(.Alex)
+    assert asked("fullbody", "nolayers&no=cape")?.features == usual_without([.BodyLayers, .HatLayer, .Cape])
+    assert asked("head", "")?.features == usual_without([.BodyLayers, .Cape])
+    assert asked("fullbody", "deadmau5ears")?.features == usual_without([]).plus(Features.of([.Deadmau5Ears]))
+    assert asked("fullbody", "upside_down")?.features == usual_without([]).plus(Features.of([.UpsideDown]))
+}
+
+test "angles wrap around" {
+    for (query, yaw) in [("yaw=181", -179.0f32), ("yaw=-181", 179.0), ("yaw=360", 0.0), ("y=-365", -5.0)] {
+        let r = asked("fullbody", query)?
+        assert r.extra == Extra { yaw: .Some(yaw) }
+        assert r.features.has(.ExtraSettings)
+    }
+}
+
+test "named players get their special look" {
+    assert Request.from_url("full", "Dinnerbone", "", Limits {})?.features.has(.UpsideDown)
+    assert Request.from_url("full", "1e18d5ff-643d-45c8-b509-43b8461d8614", "", Limits {})?.features.has(.Deadmau5Ears)
+}
+
+test "entries are told apart by length and version" {
+    assert Entry.parse("NickAc")? == Entry.PlayerName { name: "NickAc" }
+    assert Entry.parse("ad4569f375764376a7c78e8cfcd9b832")?.text() == PLAYER
+    assert Entry.parse("00000000-0000-0000-0009-01f64f65c7c3")? is .BedrockUuid(_)
+    assert Entry.parse("7c7e2befcd4bb8af1c970ec80d585a76bfb23d62c4c82126cd86548beaa695f7")? is .TextureHash(_)
+    assert refusal("full", "zz4569f375764376a7c78e8cfcd9b832", "") == "Invalid UUID: invalid character at 0"
+    assert refusal("full", "caf\u{e9}caf\u{e9}caf\u{e9}caf\u{e9}caf\u{e9}caf\u{e9}ca", "").starts_with("Invalid UUID")
+    assert refusal("full", "abc-def", "").starts_with("You've provided an invalid player request (abc-def).")
+}
+
+test "bad settings are refused with a reason" {
+    assert refusal("full", PLAYER, "width=5").contains("between 16 and 1024")
+    assert refusal("full", PLAYER, "w=100&h=100").contains("both width and height settings")
+    assert refusal("full", PLAYER, "xpos=1").contains("camera positions")
+    assert refusal("full", PLAYER, "yaw=nan").contains("yaw: invalid float literal")
+    assert refusal("full", PLAYER, "yaw=1&y=2").contains("yaw: duplicate field")
+    assert refusal("full", PLAYER, "helmet=diamond_bolt").contains("helmet: Invalid trim count: 1")
+    assert refusal("nope", PLAYER, "") == "Invalid render mode: nope"
+}
+
+test "size keeps the shape of the mode" {
+    assert asked("full", "width=256")?.size() == nmsr.render.Size { width: 256, height: 434 }
+    assert asked("bust", "height=300")?.size() == nmsr.render.Size { width: 300, height: 300 }
+    assert asked("bust", "height=300")?.camera().size == nmsr.render.Size { width: 300, height: 509 }
+    assert asked("custom", "width=300&height=40")?.size() == nmsr.render.Size { width: 300, height: 40 }
+}
+
+test "an upload carries its skin, cape and settings" {
+    let body = "--xyz\r\nContent-Disposition: form-data; name=\"skin\"; filename=\"a;b.png\"\r\nContent-Type: image/png\r\n\r\nSKIN\r\n--\r\n"
+    body.push("--xyz\r\ncontent-disposition: form-data; name=yaw\r\n\r\n181\r\n--xyz--\r\n")
+    let r = Request.from_upload("full", "multipart/form-data; boundary=\"xyz\"", std.bytes.of_str(body), Limits {})?
+    assert r.entry == Entry.Upload { skin: std.bytes.of_str("SKIN\r\n--"), cape: .None }
+    assert r.extra.yaw == .Some(-179.0)
+    let reason = try {
+        let _ = read_fields(std.bytes.of_str(body[0..body.len() - 4]), "xyz")?
+        "accepted"
+    } catch { e => e.text() }
+    assert reason.contains("the form ends before its closing boundary")
+}

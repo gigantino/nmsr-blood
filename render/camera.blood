@@ -1,0 +1,76 @@
+namespace nmsr.render
+
+priv const FLIP: math.Vec3 = math.Vec3 { x: -1.0, y: 1.0, z: -1.0 }
+priv const NEAR: f32 = 0.1
+priv const FAR: f32 = 100.0
+
+pub fn radians(degrees: f32) -> f32 { degrees * (std.f32.PI / 180.0) }
+
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width: u32
+    pub height: u32
+}
+
+pub fn Size.aspect(size: Size) -> f32 { size.width.to_f32() / size.height.to_f32() }
+
+@derive(Copy, Eq, Show)
+pub enum Lens {
+    Perspective { fov: f32 }
+    Orthographic { reach: f32 }
+}
+
+@derive(Copy, Eq)
+pub struct Camera {
+    pub look_at: math.Vec3
+    pub distance: f32
+    pub yaw: f32
+    pub pitch: f32
+    pub roll: f32
+    pub lens: Lens
+    pub size: Size
+}
+
+pub fn Camera.move_back(mut camera: Camera, offset: f32) {
+    match camera.lens {
+        .Perspective(_) => camera.distance = camera.distance + offset
+        .Orthographic(reach) => camera.lens = .Orthographic(reach + offset)
+    }
+}
+
+priv fn projection(lens: Lens, aspect: f32) -> math.Mat4 {
+    match lens {
+        .Perspective(fov) => math.Mat4.perspective_rh_zo(radians(fov), aspect, NEAR, FAR)
+        .Orthographic(reach) => math.Mat4.orthographic_rh_zo(-reach * aspect, reach * aspect, -reach, reach, -FAR, FAR)
+    }
+}
+
+priv fn look_direction(yaw: f32, pitch: f32) -> math.Vec3 {
+    let turn = radians(-yaw) - std.f32.PI
+    let lift = radians(-pitch)
+    let level = std.f32.cos(lift)
+    math.Vec3.new(std.f32.sin(turn) * level, std.f32.sin(lift), std.f32.cos(turn) * level).mul(FLIP)
+}
+
+pub fn Camera.matrix(camera: Camera) -> math.Mat4 {
+    let eye = camera.look_at.sub(look_direction(camera.yaw, camera.pitch).scale(camera.distance))
+    let view = math.Mat4.look_at_rh(eye, camera.look_at, math.Vec3.Y)
+    projection(camera.lens, camera.size.aspect())
+        .mul(math.Mat4.from_rotation_z(-radians(camera.roll)))
+        .mul(view)
+}
+
+@derive(Copy, Eq)
+pub struct Sun {
+    pub direction: math.Vec3
+    pub intensity: f32
+    pub ambient: f32
+}
+
+pub const FLAT_LIGHT: Sun = Sun { direction: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, intensity: 0.0, ambient: 1.0 }
+
+pub fn Sun.light_on(sun: Sun, normal: math.Vec3) -> f32 {
+    if sun.intensity == 0.0 { return sun.ambient }
+    let facing = normal.dot(sun.direction.normalize_or_zero().neg())
+    std.f32.clamp(sun.intensity * facing, sun.ambient, 1.0)
+}

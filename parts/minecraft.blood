@@ -1,0 +1,98 @@
+namespace nmsr.parts
+
+@derive(Copy)
+priv struct Blueprint {
+    at: [i32; 3]
+    size: [u32; 3]
+    uv: Point
+}
+
+priv fn blueprint(body: BodyPart, model: Model) -> Blueprint {
+    match body.base() {
+        .Head => Blueprint { at: [-4, 24, -4], size: [8, 8, 8], uv: Point { x: 8, y: 8 } }
+        .Body => Blueprint { at: [-4, 12, -2], size: [8, 12, 4], uv: Point { x: 20, y: 20 } }
+        .LeftArm if model.is_slim() => Blueprint { at: [-7, 12, -2], size: [3, 12, 4], uv: Point { x: 36, y: 52 } }
+        .LeftArm => Blueprint { at: [-8, 12, -2], size: [4, 12, 4], uv: Point { x: 36, y: 52 } }
+        .RightArm if model.is_slim() => Blueprint { at: [4, 12, -2], size: [3, 12, 4], uv: Point { x: 44, y: 20 } }
+        .RightArm => Blueprint { at: [4, 12, -2], size: [4, 12, 4], uv: Point { x: 44, y: 20 } }
+        .LeftLeg => Blueprint { at: [-4, 0, -2], size: [4, 12, 4], uv: Point { x: 20, y: 52 } }
+        _ => Blueprint { at: [0, 0, -2], size: [4, 12, 4], uv: Point { x: 4, y: 20 } }
+    }
+}
+
+priv fn layer_uv(body: BodyPart, uv: Point) -> Point {
+    match body.base() {
+        .Head => Point { x: uv.x + 32, y: uv.y }
+        .LeftArm => Point { x: uv.x + 16, y: uv.y }
+        .LeftLeg => Point { x: uv.x - 16, y: uv.y }
+        _ => Point { x: uv.x, y: uv.y + 16 }
+    }
+}
+
+pub fn base_part(body: BodyPart, model: Model) -> Part {
+    let plan = blueprint(body, model)
+    let name = body.label()
+    let part = Part.cube(.Skin, name, plan.at, plan.size, BoxUv.of(plan.uv.x, plan.uv.y, plan.size))
+    part.groups.push(name)
+    part
+}
+
+priv fn layer_part(body: BodyPart, model: Model) -> Part {
+    let plan = blueprint(body, model)
+    let uv = layer_uv(body, plan.uv)
+    let part = base_part(body, model)
+    part.grow(math.Vec3.splat(if body.is_hat() { 0.5 } else { 0.25 }))
+    part.shape = .Cube(BoxUv.of(uv.x, uv.y, plan.size))
+    part.name.push(" Layer")
+    part
+}
+
+priv fn deadmau5_ear(name: view str, shift: f32) -> Part {
+    let part = Part.cube(.Skin, name, [-8, 30, -1], [6, 6, 1], BoxUv.of(25, 1, [6, 6, 1]))
+    part.translate(math.Vec3.new(-0.65, 0.65, 0.0))
+    if shift > 0.0 { part.translate(math.Vec3.new(shift, 0.0, 0.0)) }
+    part.groups.push("Head")
+    part
+}
+
+priv fn cape_part() -> Part {
+    let part = Part.cube(.Cape, "Cape", [-5, 8, 1], [10, 16, 1], BoxUv.of(1, 1, [10, 16, 1]))
+    part.groups.push("Cape")
+    part.rotate_about(math.Vec3.new(5.0, 180.0, 0.0), math.Vec3.new(0.0, 24.0, 2.0))
+    part
+}
+
+priv fn slots_on(body: BodyPart) -> Vec<ArmorSlot> {
+    match body.base() {
+        .Head => [.Helmet]
+        .Body => [.Leggings, .Chestplate]
+        .LeftArm | .RightArm => [.Chestplate]
+        _ => [.Leggings, .Boots]
+    }
+}
+
+pub fn armor_part(body: BodyPart, slot: ArmorSlot) -> Part {
+    let part = base_part(body, .Steve)
+    part.grow(math.Vec3.splat(slot.growth()))
+    if slot is .Chestplate && !(body is .Body) { part.grow(math.Vec3.new(0.0, 0.0, 0.05)) }
+    part.name = "${part.name} ${slot.label()}"
+    part.texture = slot.texture()
+    part
+}
+
+priv fn minecraft_parts(context: Context, body: BodyPart) -> Vec<Part> {
+    if body.is_hat() || body.is_layer() {
+        let layered: Vec<Part> = [layer_part(body, context.model)]
+        if body.is_hat() && context.has_deadmau5_ears {
+            layered.push(deadmau5_ear("Left Deadmau5 Ear", 0.0))
+            layered.push(deadmau5_ear("Right Deadmau5 Ear", 11.3))
+        }
+        return layered
+    }
+    let parts: Vec<Part> = [base_part(body, context.model)]
+    if body is .Body && context.has_cape { parts.push(cape_part()) }
+    for slot in slots_on(body) {
+        if context.worn.has(slot) { parts.push(armor_part(body, slot)) }
+    }
+    parts
+}

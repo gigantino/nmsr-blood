@@ -1,0 +1,92 @@
+namespace nmsr.web
+
+pub bundle Online = { nmsr.players.Players, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+
+priv const ONE_YEAR_SECONDS: i64 = 31536000
+priv const NS_PER_SECOND: i64 = 1000000000
+
+pub struct Site {
+    pub limits: nmsr.request.Limits
+    pub caching: nmsr.settings.Caching
+    pub samples: u32
+    pub static_files: Option<str>
+    pub wardrobe: nmsr.armor.Wardrobe
+}
+
+priv fn cache_control(site: Site, r: nmsr.request.Request) -> str {
+    if r.mode is .Custom { return "public, no-store" }
+    match site.caching.keep(r.entry.text(), site.caching.players_for) {
+        .Forever => "public, max-age=$ONE_YEAR_SECONDS, immutable"
+        .For(time) => "public, max-age=${std.num.min<i64>(time.ns / NS_PER_SECOND, ONE_YEAR_SECONDS)}"
+    }
+}
+
+priv fn find_player(r: nmsr.request.Request) -> nmsr.players.Player needs { nmsr.players.Players } fails { Failure } {
+    nmsr.players.Players.find(r.entry, r.model) catch { e => {
+        fail Failure { status: 404, text: "Mojang request error: Unable to resolve render request entity ${r.entry.text()}: ${e.text()}" }
+    } }
+}
+
+priv fn paint(site: Site, r: nmsr.request.Request, player: nmsr.players.Player) -> Vec<u8> needs { Online } fails { nmsr.picture.Error } {
+    match r.mode {
+        .Skin => nmsr.picture.draw_skin(r, player)?
+        .Cape => nmsr.picture.draw_cape(r, player)?
+        _ => nmsr.picture.draw_model(r, player, site.wardrobe, site.samples)?
+    }
+}
+
+priv fn export(site: Site, r: nmsr.request.Request, player: nmsr.players.Player) -> http.Response needs { Online } fails { Failure } {
+    let model = nmsr.picture.export_model(r, player, site.wardrobe) catch { e => fail picture_failure(r, e) }
+    http.Response.text(200, model)
+        .with_content_type("application/json")
+        .with_header("content-disposition", "attachment; filename=${r.entry.text()}.bbmodel")
+}
+
+priv fn draw(site: Site, r: nmsr.request.Request, is_head: bool) -> http.Response needs { Online } fails { Failure } {
+    let player = find_player(r)?
+    if r.mode is .Export {
+        if is_head { return http.Response.bytes(200, []).with_content_type("application/json") }
+        return export(site, r, player)?
+    }
+    if is_head { return http.Response.bytes(200, []).with_content_type("image/png") }
+    let png = paint(site, r, player) catch { e => fail picture_failure(r, e) }
+    let tag = "\"${std.enc.hex_str(std.hash.blake3(png)[..8])}\""
+    let reply = http.Response.bytes(200, png)
+        .with_content_type("image/png")
+        .with_header("cache-control", cache_control(site, r))
+        .with_header("etag", tag)
+    if player.is_fallback { reply.with_header("x-nmsr-fallback", "True") } else { reply }
+}
+
+priv fn route(site: Site, req: http.Request) -> http.Response needs { Online } fails { Failure } {
+    let is_head = req.method() is .Head
+    let is_upload = req.method() is .Post
+    let parts = path_parts(site, req)?
+    if parts.len() == 1 && !is_upload && parts[0].is_empty() && site.static_files is .None {
+        return http.Response.text(200, "Hello, World!").with_content_type(PLAIN_TEXT)
+    }
+    if parts.is_empty() || parts.len() > 2 || parts.any({ part => part.is_empty() }) { return http.Response.empty(404) }
+    let has_entry = parts.len() == 2
+    if is_upload && has_entry { fail bad_request(.WrongMethod { used: "POST", wanted: "GET" }) }
+    if !is_upload && !has_entry { fail bad_request(.WrongMethod { used: "GET", wanted: "POST" }) }
+    let r = try {
+        if is_upload {
+            nmsr.request.Request.from_upload(parts[0], req.header("content-type") ?? "", req.body_bytes(), site.limits)?
+        } else {
+            nmsr.request.Request.from_url(parts[0], parts[1], std.text.from_utf8_lossy(req.query()), site.limits)?
+        }
+    } catch { e => fail bad_request(e) }
+    draw(site, r, is_head)?
+}
+
+pub fn Site.answer(site: Site, req: http.Request) -> http.Response needs { Online } {
+    if site.static_files is .Some(root) && !(req.method() is .Post) {
+        let file = static_file(root, req)
+        if file.status != 404 { return finish(req, file) }
+    }
+    let reply = route(site, req) catch { e => {
+        if e.status >= 500 { std.sys.Stdio.eprintln("${std.text.from_utf8_lossy(req.path())}: ${e.text}") }
+        e.reply()
+    } }
+    finish(req, reply)
+}

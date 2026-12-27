@@ -1,0 +1,88 @@
+namespace nmsr.render
+
+@derive(Copy)
+pub struct Vertex {
+    pub at: math.Vec3
+    pub u: f32
+    pub v: f32
+}
+
+pub struct Sheet {
+    pub corners: [Vertex; 4]
+    pub normal: math.Vec3
+}
+
+@derive(Copy)
+priv struct Side {
+    corners: [[f32; 3]; 4]
+    normal: math.Vec3
+}
+
+priv const BACK_SIDE: Side = Side { corners: [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]], normal: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+priv const TOP_SIDE: Side = Side { corners: [[1.0, 1.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], normal: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+priv const BOTTOM_SIDE: Side = Side { corners: [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], normal: math.Vec3 { x: 0.0, y: -1.0, z: 0.0 } }
+priv const LEFT_SIDE: Side = Side { corners: [[0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], normal: math.Vec3 { x: -1.0, y: 0.0, z: 0.0 } }
+priv const RIGHT_SIDE: Side = Side { corners: [[1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, 0.0]], normal: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 } }
+priv const FRONT_SIDE: Side = Side { corners: [[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], normal: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 } }
+
+priv fn textured(corners: [math.Vec3; 4], uv: nmsr.parts.FaceUv, across: f32, down: f32, normal: math.Vec3) -> Sheet {
+    let points: [nmsr.parts.Point; 4] = [uv.top_left, uv.top_right, uv.bottom_left, uv.bottom_right]
+    let out: [Vertex; 4] = [Vertex { at: math.Vec3.ZERO, u: 0.0, v: 0.0 }; 4]
+    for i in 0..4 {
+        out[i] = Vertex { at: corners[i], u: points[i].x.to_f32() / across, v: points[i].y.to_f32() / down }
+    }
+    Sheet { corners: out, normal }
+}
+
+priv fn cube_side(part: nmsr.parts.Part, side: Side, uv: nmsr.parts.FaceUv, across: f32, down: f32) -> Sheet {
+    let corners: [math.Vec3; 4] = [math.Vec3.ZERO; 4]
+    for i in 0..4 {
+        let c = side.corners[i]
+        corners[i] = part.transform.transform_point3(math.Vec3.new(c[0], c[1], c[2]))
+    }
+    textured(corners, uv, across, down, part.transform.transform_vector3(side.normal).normalize_or_zero())
+}
+
+priv fn moved(sheet: Sheet, by: math.Transform) -> Sheet {
+    let out = sheet
+    for i in 0..4 { out.corners[i].at = by.transform_point3(sheet.corners[i].at) }
+    out.normal = by.transform_vector3(sheet.normal).normalize_or_zero()
+    out
+}
+
+priv fn add_sheets(mut sheets: Vec<Sheet>, part: nmsr.parts.Part) {
+    let (width, height) = part.texture.size()
+    let across = width.to_f32()
+    let down = height.to_f32()
+    match part.shape {
+        .Cube(uvs) => {
+            sheets.push(cube_side(part, BACK_SIDE, uvs.south, across, down))
+            sheets.push(cube_side(part, TOP_SIDE, uvs.up, across, down))
+            sheets.push(cube_side(part, BOTTOM_SIDE, uvs.down.flip_horizontal(), across, down))
+            sheets.push(cube_side(part, LEFT_SIDE, uvs.west, across, down))
+            sheets.push(cube_side(part, RIGHT_SIDE, uvs.east, across, down))
+            sheets.push(cube_side(part, FRONT_SIDE, uvs.north, across, down))
+        }
+        .Quad { size, uv, normal } => {
+            let corners: [math.Vec3; 4] = [
+                part.transform.transform_point3(math.Vec3.new(0.0, size.y, 0.0)),
+                part.transform.transform_point3(math.Vec3.new(size.x, size.y, 0.0)),
+                part.transform.transform_point3(math.Vec3.new(0.0, 0.0, size.z)),
+                part.transform.transform_point3(math.Vec3.new(size.x, 0.0, size.z)),
+            ]
+            sheets.push(textured(corners, uv, across, down, normal))
+        }
+        .Group(parts) => {
+            let inner: Vec<Sheet> = []
+            for child in parts { add_sheets(mut inner, child) }
+            let is_still = part.transform == math.Transform.IDENTITY
+            for sheet in move inner { sheets.push(if is_still { sheet } else { moved(sheet, part.transform) }) }
+        }
+    }
+}
+
+pub fn sheets_of(part: nmsr.parts.Part) -> Vec<Sheet> {
+    let sheets: Vec<Sheet> = []
+    add_sheets(mut sheets, part)
+    sheets
+}

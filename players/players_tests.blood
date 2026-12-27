@@ -1,0 +1,86 @@
+namespace nmsr.players
+
+priv const NOTCH: str = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+
+priv fn png() -> Vec<u8> fails { image.Error } { image.png_encode(nmsr.skin.blank(64, 64))? }
+
+priv fn directory(falls_back: bool) -> Directory needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rules = nmsr.settings.Caching {
+        cleanup_every: std.time.seconds(60)
+        players_for: std.time.seconds(100)
+        names_for: std.time.seconds(100)
+        textures_for: std.time.seconds(1000)
+        kept: []
+    }
+    Directory.new(nmsr.settings.Mojang { falls_back, retries: 1 }, Cache.open("cache", rules)?)
+}
+
+priv fn serve_notch() needs { http.ClientStubCtrl } fails { image.Error } {
+    let textures = "{\"textures\":{\"SKIN\":{\"url\":\"http://textures.minecraft.net/texture/abc\",\"metadata\":{\"model\":\"slim\"}},\"CAPE\":{\"url\":\"http://textures.minecraft.net/texture/def.png\"}}}"
+    let value = std.enc.base64_str(std.bytes.of_str(textures), .Standard)
+    http.ClientStubCtrl.on_get("/users/profiles/minecraft/Notch", 200, "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"Notch\"}")
+    http.ClientStubCtrl.on_get("/session/minecraft/profile/$NOTCH", 200, "{\"id\":\"x\",\"properties\":[{\"name\":\"textures\",\"value\":\"$value\"}]}")
+    http.ClientStubCtrl.on_bytes(http.Method.Get, .Exact("/texture/abc"), 200, png()?)
+    http.ClientStubCtrl.on_bytes(http.Method.Get, .Exact("/texture/def.png"), 200, png()?)
+}
+
+test "a name leads to its skin and cape, and is remembered until it expires" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed, http.Client.Stub(.empty()) } {
+        serve_notch()?
+        let d = directory(true)?
+        let player = find_or_default(d, .PlayerName("Notch"), .None)?
+        assert player.model == .Some(.Alex) && player.cape is .Some(_) && !player.is_fallback
+        assert http.ClientStubCtrl.request_count() == 4
+
+        let _ = find_or_default(d, .PlayerName("nOTCH"), .None)?
+        assert http.ClientStubCtrl.request_count() == 4
+
+        std.sys.Clock.Test.advance(std.time.seconds(101))
+        let _ = find_or_default(d, .PlayerUuid(std.Uuid.parse(NOTCH)?), .None)?
+        assert http.ClientStubCtrl.request_count() == 5
+    }
+}
+
+test "a missing player wears the default skin for their uuid" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_bytes(http.Method.Get, .Prefix("/texture/"), 200, png()?)
+        http.ClientStubCtrl.on_get("/session/minecraft/profile/$NOTCH", 204, "")
+        let id = std.Uuid.parse(NOTCH)?
+        let player = find_or_default(directory(true)?, .PlayerUuid(id), .Some(.Steve))?
+        assert player.is_fallback && player.model == .Some(.Steve)
+
+        let strict = directory(false)?
+        let reason = try {
+            let _ = find_or_default(strict, .PlayerUuid(id), .None)?
+            "found"
+        } catch { e => e.text() }
+        assert reason == "Unable to find a player with the UUID $NOTCH"
+    }
+}
+
+test "a Bedrock player is looked up by the number in their uuid" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/v2/skin/2535412345678901", 200, "{\"hash\":\"x\",\"is_steve\":false,\"texture_id\":\"cafe\"}")
+        http.ClientStubCtrl.on_bytes(http.Method.Get, .Exact("/texture/cafe"), 200, png()?)
+        let player = find_or_default(directory(false)?, .BedrockUuid(std.Uuid.parse("00000000-0000-0000-0009-01f1b0392c35")?), .None)?
+        assert player.model == .Some(.Alex)
+    }
+}
+
+test "cleaning removes what expired and keeps default skins" {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_bytes(http.Method.Get, .Prefix("/texture/"), 200, png()?)
+        let d = directory(true)?
+        let steve = default_skin(std.Uuid.nil(), false)
+        let _ = find_or_default(d, .DefaultSkin(steve.clone()), .None)?
+        let _ = find_or_default(d, .TextureHash("feed"), .None)?
+        std.sys.Clock.Test.advance(std.time.seconds(1001))
+        d.cache.clean()
+        assert std.sys.Fs.list("cache/textures")?.map({ item => item.name.clone() }) == [steve]
+    }
+}
+
+test "default skins follow the same hash as the game" {
+    assert java_hash(std.Uuid.parse("8f59cdb2-f575-4768-b0e6-2e0b0be19557")?) == -1054133882
+    assert java_hash(std.Uuid.parse("0d8d9d75-4a5a-4579-9e3c-1063c2d9c505")?) == 456265066
+}

@@ -1,0 +1,9 @@
+namespace nmsr.skin
+
+pub fn why(e: image.Error) -> str {
+    match e {
+        .Unsupported => "The image format could not be determined"
+        .Malformed => "The image is damaged"
+        .PixelLimit { w, h } => "The image is too large ($w x $h)"
+    }
+}

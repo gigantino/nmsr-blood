@@ -1,0 +1,197 @@
+namespace nmsr.render
+
+priv const SUBPIXELS: f64 = 256.0
+priv const PIXEL: i64 = 256
+priv const MAX_SAMPLES: u64 = 16
+
+@derive(Copy)
+priv struct Clip {
+    x: f64
+    y: f64
+    z: f64
+    w: f64
+    u: f64
+    v: f64
+}
+
+@derive(Copy)
+priv struct Corner {
+    x: f64
+    y: f64
+    z: f64
+    q: f64
+    u: f64
+    v: f64
+}
+
+priv struct Edge {
+    across: i64
+    down: i64
+    start: i64
+    low: i64
+    high: i64
+    offsets: [i64; 16]
+}
+
+@derive(Copy)
+priv struct Plane {
+    start: f64
+    across: f64
+    down: f64
+}
+
+priv struct Triangle {
+    edges: [Edge; 3]
+    depth: Plane
+    q: Plane
+    u: Plane
+    v: Plane
+    lifts: [f64; 16]
+    top: i64
+    bottom: i64
+    light: f32
+}
+
+priv fn sample_offsets(samples: u32) -> [[i64; 2]; 16] {
+    match samples {
+        2 => [[4, 4], [-4, -4], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]
+        4 => [[-2, -6], [6, -2], [-6, 2], [2, 6], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]
+        8 => [[1, -3], [-1, 3], [5, 1], [-3, -5], [-5, 5], [-7, -1], [3, 7], [7, -7], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]
+        16 => [[1, 1], [-1, -3], [-3, 2], [4, -1], [-5, -2], [2, 5], [5, 3], [3, -5], [-2, 6], [0, -7], [-4, -6], [-6, 4], [-8, 0], [7, -4], [6, 7], [-7, -8]]
+        _ => [[0, 0]; 16]
+    }
+}
+
+priv fn clip_vertex(matrix: math.Mat4, vertex: Vertex) -> Clip {
+    let x = vertex.at.x.to_f64()
+    let y = vertex.at.y.to_f64()
+    let z = vertex.at.z.to_f64()
+    Clip {
+        x: matrix.x_axis.x.to_f64() * x + matrix.y_axis.x.to_f64() * y + matrix.z_axis.x.to_f64() * z + matrix.w_axis.x.to_f64()
+        y: matrix.x_axis.y.to_f64() * x + matrix.y_axis.y.to_f64() * y + matrix.z_axis.y.to_f64() * z + matrix.w_axis.y.to_f64()
+        z: matrix.x_axis.z.to_f64() * x + matrix.y_axis.z.to_f64() * y + matrix.z_axis.z.to_f64() * z + matrix.w_axis.z.to_f64()
+        w: matrix.x_axis.w.to_f64() * x + matrix.y_axis.w.to_f64() * y + matrix.z_axis.w.to_f64() * z + matrix.w_axis.w.to_f64()
+        u: vertex.u.to_f64()
+        v: vertex.v.to_f64()
+    }
+}
+
+priv fn between(a: Clip, b: Clip) -> Clip {
+    let share = a.z / (a.z - b.z)
+    Clip {
+        x: a.x + (b.x - a.x) * share
+        y: a.y + (b.y - a.y) * share
+        z: 0.0
+        w: a.w + (b.w - a.w) * share
+        u: a.u + (b.u - a.u) * share
+        v: a.v + (b.v - a.v) * share
+    }
+}
+
+priv fn clip_near(corners: [Clip; 3]) -> Vec<Clip> {
+    let kept: Vec<Clip> = []
+    for i in 0..3 {
+        let a = corners[i]
+        let b = corners[(i + 1) % 3]
+        if a.z >= 0.0 { kept.push(a) }
+        if (a.z >= 0.0) != (b.z >= 0.0) { kept.push(between(a, b)) }
+    }
+    kept
+}
+
+priv fn to_screen(p: Clip, size: Size) -> Corner {
+    let q = 1.0 / p.w
+    Corner {
+        x: (p.x * q + 1.0) * 0.5 * size.width.to_f64()
+        y: (1.0 - p.y * q) * 0.5 * size.height.to_f64()
+        z: p.z * q
+        q
+        u: p.u * q
+        v: p.v * q
+    }
+}
+
+priv fn snap(value: f64) -> i64 { std.f64.round(value * SUBPIXELS).to_i64() }
+
+priv fn edge(ax: i64, ay: i64, bx: i64, by: i64, offsets: [[i64; 2]; 16], samples: u32) -> Edge {
+    let dx = bx - ax
+    let dy = by - ay
+    let is_owner = dy < 0 || (dy == 0 && dx > 0)
+    let half = PIXEL / 2
+    let out = Edge {
+        across: -dy * PIXEL
+        down: dx * PIXEL
+        start: dx * (half - ay) - dy * (half - ax) - (if is_owner { 0 } else { 1 })
+        low: 0
+        high: 0
+        offsets: [0; 16]
+    }
+    for i in 0..samples.to_u64() {
+        let shift = (dx * offsets[i][1] - dy * offsets[i][0]) * (PIXEL / 16)
+        out.offsets[i] = shift
+        if i == 0 || shift < out.low { out.low = shift }
+        if i == 0 || shift > out.high { out.high = shift }
+    }
+    out
+}
+
+priv fn plane(a: Corner, b: Corner, c: Corner, area: f64, fa: f64, fb: f64, fc: f64) -> Plane {
+    let across = ((fb - fa) * (c.y - a.y) - (fc - fa) * (b.y - a.y)) / area
+    let down = ((fc - fa) * (b.x - a.x) - (fb - fa) * (c.x - a.x)) / area
+    Plane { start: fa + across * (0.5 - a.x) + down * (0.5 - a.y), across, down }
+}
+
+priv fn snapped(c: Corner) -> Corner {
+    Corner { x: snap(c.x).to_f64() / SUBPIXELS, y: snap(c.y).to_f64() / SUBPIXELS, ..c }
+}
+
+priv fn set_up(a: Corner, second: Corner, third: Corner, light: f32, samples: u32) -> Option<Triangle> {
+    let ax = snap(a.x)
+    let ay = snap(a.y)
+    let area = (snap(second.x) - ax) * (snap(third.y) - ay) - (snap(second.y) - ay) * (snap(third.x) - ax)
+    if area == 0 { return .None }
+    let (b, c) = if area > 0 { (second, third) } else { (third, second) }
+    let offsets = sample_offsets(samples)
+    let edges: [Edge; 3] = [
+        edge(ax, ay, snap(b.x), snap(b.y), offsets, samples),
+        edge(snap(b.x), snap(b.y), snap(c.x), snap(c.y), offsets, samples),
+        edge(snap(c.x), snap(c.y), ax, ay, offsets, samples),
+    ]
+    let exact = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    let rounded = std.i64.abs(area).to_f64() / (SUBPIXELS * SUBPIXELS)
+    let is_sliver = std.f64.abs(exact - rounded) > rounded * 0.1
+    let pa = if is_sliver { snapped(a) } else { a }
+    let pb = if is_sliver { snapped(b) } else { b }
+    let pc = if is_sliver { snapped(c) } else { c }
+    let span = if is_sliver { rounded } else { exact }
+    let depth = plane(pa, pb, pc, span, a.z, b.z, c.z)
+    let lifts: [f64; 16] = [0.0; 16]
+    for i in 0..samples.to_u64() {
+        lifts[i] = (depth.across * offsets[i][0].to_f64() + depth.down * offsets[i][1].to_f64()) / 16.0
+    }
+    .Some(Triangle {
+        edges
+        depth
+        q: plane(pa, pb, pc, span, a.q, b.q, c.q)
+        u: plane(pa, pb, pc, span, a.u, b.u, c.u)
+        v: plane(pa, pb, pc, span, a.v, b.v, c.v)
+        lifts
+        top: std.f64.floor(std.f64.min(a.y, std.f64.min(b.y, c.y))).to_i64() - 1
+        bottom: std.f64.ceil(std.f64.max(a.y, std.f64.max(b.y, c.y))).to_i64() + 1
+        light
+    })
+}
+
+priv fn add_triangles(mut out: Vec<Triangle>, sheet: Sheet, matrix: math.Mat4, size: Size, light: f32, samples: u32) {
+    let c = sheet.corners
+    let points: [Clip; 4] = [clip_vertex(matrix, c[0]), clip_vertex(matrix, c[1]), clip_vertex(matrix, c[2]), clip_vertex(matrix, c[3])]
+    let halves: [[Clip; 3]; 2] = [[points[2], points[0], points[3]], [points[0], points[1], points[3]]]
+    for half in halves {
+        let kept = clip_near(half)
+        for i in 2..kept.len() {
+            if set_up(to_screen(kept[0], size), to_screen(kept[i - 1], size), to_screen(kept[i], size), light, samples) is .Some(t) {
+                out.push(t)
+            }
+        }
+    }
+}

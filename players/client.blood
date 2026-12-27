@@ -1,0 +1,22 @@
+namespace nmsr.players
+
+pub bundle Online = { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+
+pub struct Directory {
+    mojang: nmsr.settings.Mojang
+    cache: Cache
+    requests: nmsr.fetch.Fetcher
+    names: nmsr.fetch.Fetcher
+}
+
+pub fn Directory.new(move mojang: nmsr.settings.Mojang, move cache: Cache) -> Directory {
+    let agent = nmsr.fetch.AGENT.clone()
+    if !mojang.contact.is_empty() { agent.push(" (${mojang.contact})") }
+    let requests = nmsr.fetch.Fetcher.new(agent, mojang.requests_per_second, mojang.timeout_seconds, mojang.retries)
+    let names = nmsr.fetch.Fetcher.new(agent, mojang.names_per_second, mojang.timeout_seconds, mojang.retries)
+    Directory { mojang, cache, requests, names }
+}
+
+priv fn fetch(fetcher: nmsr.fetch.Fetcher, url: str) -> http.ClientResponse needs { Online } fails { Error } {
+    fetcher.get(url) catch { e => fail Error.Unreachable { reason: e.reason } }
+}

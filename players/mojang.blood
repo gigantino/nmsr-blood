@@ -1,0 +1,112 @@
+namespace nmsr.players
+
+@derive(std.Json)
+priv struct NameAnswer { id: str }
+
+@derive(std.Json)
+priv struct Property {
+    name: str
+    value: str
+}
+
+@derive(std.Json)
+priv struct ProfileAnswer { properties: Vec<Property> }
+
+@derive(std.Json)
+priv struct Metadata { model: str }
+
+@derive(std.Json)
+priv struct Picture {
+    url: str
+    metadata: Option<Metadata>
+}
+
+@derive(std.Json)
+priv struct Pictures {
+    @std.Json(rename: "SKIN") skin: Option<Picture>
+    @std.Json(rename: "CAPE") cape: Option<Picture>
+}
+
+@derive(std.Json)
+priv struct TexturesValue { textures: Pictures }
+
+@derive(std.Json)
+priv struct BedrockAnswer {
+    is_steve: bool
+    texture_id: str
+}
+
+priv fn read<T: std.Json>(data: [u8]) -> T fails { Error } {
+    std.json.decode_bytes<T>(data) catch { e => fail Error.BadAnswer { reason: e.format() } }
+}
+
+priv fn is_safe_hash(hash: str) -> bool {
+    if hash.is_empty() || hash.len() > 128 { return false }
+    std.bytes.of_str(hash).all({ b => std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b == '-' || b == '_' })
+}
+
+priv fn sheet_at(url: str) -> Sheet fails { Error } {
+    let pieces = url.split("/")
+    let last = pieces[pieces.len() - 1]
+    let hash = if last.ends_with(".png") { last[..last.len() - 4].clone() } else { last.clone() }
+    if !is_safe_hash(hash) { fail Error.BadTextureUrl { url: url.clone() } }
+    Sheet { hash, url: url.clone() }
+}
+
+priv fn find_uuid(d: Directory, name: str) -> std.Uuid needs { Online } fails { Error } {
+    if cached_name(d.cache, name) is .Some(id) { return id }
+    let answer = fetch(d.names, "${d.mojang.names_server}/users/profiles/minecraft/$name")?
+    let missing = Error.NoSuchName { name: name.clone() }
+    if answer.status != 200 { fail missing }
+    let found = std.json.decode_bytes<NameAnswer>(answer.body) catch { _ => fail missing }
+    let id = nmsr.request.parse_uuid(found.id) catch { _ => fail missing }
+    save_name(d.cache, name, id)
+    id
+}
+
+priv fn read_profile(id: std.Uuid, data: [u8]) -> Profile fails { Error } {
+    let answer = read<ProfileAnswer>(data)?
+    for property in answer.properties {
+        if property.name != "textures" { continue }
+        let json = std.enc.base64_decode_vec(std.bytes.of_str(property.value), .Standard) catch {
+            _ => fail Error.BadAnswer { reason: "the textures property is not base64" }
+        }
+        let pictures = read<TexturesValue>(json)?.textures
+        let .Some(skin) = pictures.skin else { fail Error.NoSkin { id: id.text() } }
+        let is_slim = if skin.metadata is .Some(m) { m.model == "slim" } else { false }
+        let cape: Option<Sheet> = if pictures.cape is .Some(c) { .Some(sheet_at(c.url)?) } else { .None }
+        return Profile { is_slim, skin: sheet_at(skin.url)?, cape }
+    }
+    fail Error.NoTextures
+}
+
+priv fn fetch_java_profile(d: Directory, id: std.Uuid) -> Profile needs { Online } fails { Error } {
+    let written = if d.mojang.is_dashless { id.text().replace("-", "") } else { id.text() }
+    let answer = fetch(d.requests, "${d.mojang.session_server}/session/minecraft/profile/$written")?
+    if answer.status != 200 { fail Error.NoSuchUuid { id: id.text() } }
+    read_profile(id, answer.body)?
+}
+
+priv fn hash_sheet(d: Directory, hash: str) -> Sheet {
+    let is_official = d.mojang.has_official_defaults && is_default_skin(hash)
+    let usual = nmsr.settings.Mojang {}
+    let template = if is_official { usual.skin_url } else { d.mojang.skin_url.clone() }
+    let server = if is_official { usual.textures_server } else { d.mojang.textures_server.clone() }
+    Sheet { hash: hash.clone(), url: template.replace("{textures_server}", server).replace("{texture_id}", hash) }
+}
+
+priv fn fetch_bedrock_profile(d: Directory, id: std.Uuid) -> Profile needs { Online } fails { Error } {
+    let h = halves(id)
+    if h.high != 0 || h.low == 0 { fail Error.NotBedrock { id: id.text() } }
+    let found = read<BedrockAnswer>(fetch(d.requests, "${d.mojang.bedrock_server}/v2/skin/${h.low}")?.body)?
+    if !is_safe_hash(found.texture_id) { fail Error.BadTextureUrl { url: found.texture_id.clone() } }
+    Profile { is_slim: !found.is_steve, skin: hash_sheet(d, found.texture_id), cape: .None }
+}
+
+priv fn fetch_texture(d: Directory, sheet: Sheet) -> Vec<u8> needs { Online } fails { Error } {
+    if cached_texture(d.cache, sheet.hash) is .Some(data) { return data }
+    let answer = fetch(d.requests, sheet.url)?
+    if answer.status != 200 { fail Error.NoSuchTexture { hash: sheet.hash.clone() } }
+    save_texture(d.cache, sheet.hash, answer.body)
+    answer.body
+}

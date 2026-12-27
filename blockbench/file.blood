@@ -1,0 +1,81 @@
+namespace nmsr.blockbench
+
+@derive(std.Json)
+priv struct Meta {
+    format_version: str
+    model_format: str
+    box_uv: bool
+}
+
+@derive(Copy, std.Json)
+priv struct Resolution {
+    width: u32
+    height: u32
+}
+
+@derive(std.Json)
+priv struct Face {
+    texture: u64
+    uv: Map<str, Vec<f32>>
+    vertices: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Element {
+    uuid: str
+    name: str
+    box_uv: bool
+    @std.Json(rename: "type") kind: str
+    render_order: str
+    origin: Vec<f32>
+    rotation: Vec<f32>
+    vertices: Map<str, Vec<f32>>
+    faces: Map<str, Face>
+}
+
+@derive(std.Json)
+priv struct Picture {
+    uuid: str
+    name: str
+    id: u64
+    path: str
+    mode: str
+    visible: bool
+    saved: bool
+    source: str
+}
+
+@derive(std.Json)
+@std.Json(transparent)
+priv struct Node {
+    @std.Json(raw) text: str
+}
+
+@derive(std.Json)
+priv struct Folder {
+    name: str
+    uuid: str
+    origin: Vec<f32>
+    rotation: Vec<f32>
+    children: Vec<Node>
+}
+
+@derive(std.Json)
+priv struct File {
+    meta: Meta
+    resolution: Resolution
+    elements: Vec<Element>
+    textures: Vec<Picture>
+    outliner: Vec<Node>
+}
+
+priv fn list(v: math.Vec3) -> Vec<f32> { [v.x, v.y, v.z] }
+
+priv fn id_of(text: str) -> str {
+    let hash = std.hash.blake3(std.bytes.of_str(text))
+    let hi = std.bytes.load_u64_be(hash, 0) & 0xFFFF_FFFF_FFFF_0FFF | 0x4000
+    let lo = std.bytes.load_u64_be(hash, 8) & 0x3FFF_FFFF_FFFF_FFFF | 0x8000_0000_0000_0000
+    std.Uuid { hi, lo }.text()
+}
+
+priv fn part_id(parts: Vec<nmsr.parts.Part>, at: u64) -> str { id_of("part $at ${parts[at].name}") }
