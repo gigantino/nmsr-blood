@@ -1,0 +1,61 @@
+namespace nmsr.render
+
+pub shareable service Renderer {
+    fn draw(scene: Scene) -> Vec<u8> fails { Error }
+    fn run()
+    fn close()
+}
+
+priv fn draw_on_cpu(scene: Scene) -> Vec<u8> fails { Error } {
+    let writer = nmsr.png.Writer.new(scene.size.width, scene.size.height)
+    draw_rows(scene, { row => writer.add_row(row) })?
+    writer.finish()
+}
+
+priv fn job_for(scene: Scene) -> nmsr.metal.Job fails { Error } {
+    let ready = layout(scene)?
+    let words: Vec<u32> = Vec.with_capacity(ready.panels.len() * 32 + 16384)
+    for word in [scene.size.width, scene.size.height, 0, 0] { words.push(word) }
+    for panel in ready.panels {
+        for corner in panel.corners {
+            for value in [corner.x, corner.y, corner.z, corner.w, corner.u, corner.v] { words.push(value.to_f32().to_bits()) }
+            words.push(panel.light.to_bits())
+            words.push(panel.paint.to_u32())
+        }
+    }
+    let first = 0u32
+    for paint in ready.paints {
+        for word in [first, paint.w, paint.h, if paint.is_smooth { 1 } else { 0 }] { words.push(word) }
+        first = first + paint.w * paint.h
+    }
+    for paint in ready.paints { words.append_copy(paint.texels) }
+    nmsr.metal.Job {
+        width: scene.size.width.to_u64()
+        height: scene.size.height.to_u64()
+        view_width: scene.camera.size.width.to_u64()
+        view_height: scene.camera.size.height.to_u64()
+        glass_panels: ready.glass_panels
+        panels: ready.panels.len()
+        paints: ready.paints.len()
+        words
+    }
+}
+
+pub layer OnCpu: Renderer {
+    fn draw(scene: Scene) -> Vec<u8> fails { Error } { draw_on_cpu(scene)? }
+    fn run() {}
+    fn close() {}
+}
+
+pub layer OnGpu(move gpu: nmsr.metal.Gpu): Renderer needs { nmsr.metal.Calls } {
+    let held: nmsr.metal.Gpu = move gpu
+    defer nmsr.metal.end(move held)
+
+    fn draw(scene: Scene) -> Vec<u8> fails { Error } {
+        let writer = nmsr.png.Writer.new(scene.size.width, scene.size.height)
+        if held.draw(job_for(scene)?, { row => writer.add_row(row) }) { return writer.finish() }
+        draw_on_cpu(scene)?
+    }
+    fn run() { held.watch() }
+    fn close() { held.close() }
+}

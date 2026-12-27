@@ -2,18 +2,18 @@ namespace nmsr.picture
 
 pub bundle Online = { nmsr.armor.Online }
 
-priv fn add_shadow_and_armor(mut textures: Map<nmsr.parts.Texture, image.Image>, r: nmsr.request.Request, wardrobe: nmsr.armor.Wardrobe) needs { Online } fails { Error } {
-    if r.features.has(.Shadow) { textures.insert(.Shadow, shadow(r.has_square_shadow())?) }
+priv fn add_props(mut textures: Map<nmsr.parts.Texture, image.Image>, r: nmsr.request.Request, props: Props) needs { Online } fails { Error } {
+    if r.features.has(.Shadow) { textures.insert(.Shadow, shadow_of(props, r.has_square_shadow())) }
     if r.extra.armor == (nmsr.armor.Outfit {}) { return }
-    let armor = wardrobe.textures(r.extra.armor) catch { e => fail Error.Armor(e) }
+    let armor = props.wardrobe.textures(r.extra.armor) catch { e => fail Error.Armor(e) }
     textures.insert(.Armor, armor.main)
     if armor.leggings is .Some(img) { textures.insert(.Leggings, img) }
 }
 
-pub fn draw_model(r: nmsr.request.Request, player: nmsr.players.Player, wardrobe: nmsr.armor.Wardrobe, samples: u32) -> Vec<u8> needs { Online } fails { Error } {
+pub fn scene_for(r: nmsr.request.Request, player: nmsr.players.Player, props: Props, samples: u32) -> nmsr.render.Scene needs { Online } fails { Error } {
     let look = dress(r, player, true)?
-    add_shadow_and_armor(mut look.textures, r, wardrobe)?
-    let scene = nmsr.render.Scene {
+    add_props(mut look.textures, r, props)?
+    nmsr.render.Scene {
         parts: nmsr.parts.collect(look.context, r.mode.body_parts())
         textures: look.textures
         camera: camera_for(r, look.context)
@@ -21,7 +21,11 @@ pub fn draw_model(r: nmsr.request.Request, player: nmsr.players.Player, wardrobe
         size: r.size()
         samples
     }
-    encode(nmsr.render.draw(scene) catch { e => fail Error.Render(e) })?
+}
+
+pub fn draw_model(r: nmsr.request.Request, player: nmsr.players.Player, props: Props, samples: u32) -> Vec<u8> needs { Online, nmsr.render.Renderer } fails { Error } {
+    let scene = scene_for(r, player, props, samples)?
+    nmsr.render.Renderer.draw(scene) catch { e => fail Error.Render(e) }
 }
 
 pub fn draw_skin(r: nmsr.request.Request, player: nmsr.players.Player) -> Vec<u8> fails { Error } {

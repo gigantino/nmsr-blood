@@ -1,0 +1,250 @@
+namespace nmsr.png
+
+priv const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+priv const WINDOW: u64 = 32768
+priv const KEPT_ROWS: u64 = 16
+priv const PLACE_BITS: u32 = 12
+priv const UP: u8 = 2
+priv const ADLER: u64 = 65521
+
+pub struct Writer {
+    width: u64
+    height: u64
+    row: u64
+    above: Vec<u8>
+    changes: Vec<u8>
+    marks: Vec<u64>
+    places: Vec<u32>
+    pixels: Vec<u32>
+    steps: Vec<Step>
+    fresh: u32
+    zeros: u64
+    last: u8
+    low: u64
+    high: u64
+}
+
+pub fn Writer.new(width: u32, height: u32) -> Writer {
+    let bytes = width.to_u64() * 4
+    Writer {
+        width: width.to_u64()
+        height: height.to_u64()
+        row: 0
+        above: Vec.filled<u8>(bytes, 0)
+        changes: Vec.filled<u8>(bytes * KEPT_ROWS + 64, 0)
+        marks: Vec.filled<u64>(width.to_u64() / 16 + 1, 0)
+        places: Vec.filled<u32>(1u64 << PLACE_BITS.to_u64(), 0)
+        pixels: Vec.with_capacity(4096)
+        steps: Vec.with_capacity(4096)
+        fresh: 0
+        zeros: 0
+        last: 1
+        low: 1
+        high: 0
+    }
+}
+
+priv fn is_blank(row: [u8]) -> bool {
+    let at = 0u64
+    while at + 64 <= row.len() {
+        if (std.simd.u8x64.load(row, at) == std.simd.u8x64.splat(0)).bitmask() != u64.MAX { return false }
+        at = at + 64
+    }
+    while at < row.len() {
+        if row[at] != 0 { return false }
+        at = at + 1
+    }
+    true
+}
+
+@inline(always)
+priv fn Writer.step(mut w: Writer, length: u64, distance: u64) {
+    w.steps.push(Step { pixels: w.fresh, length: length.to_u32(), distance: distance.to_u32() })
+    w.fresh = 0
+}
+
+@inline(always)
+priv fn Writer.end_zeros(mut w: Writer) {
+    if w.zeros == 0 { return }
+    if w.last != 0 {
+        w.step(0, 0)
+        w.zeros = w.zeros - 1
+        w.last = 0
+    }
+    if w.zeros > 0 { w.step(w.zeros, 1) }
+    w.zeros = 0
+}
+
+@overflow(wrap)
+priv fn Writer.compare(mut w: Writer, row: [u8], base: u64) {
+    let ones = std.simd.u8x16.splat(1)
+    let falling: [simd<u8, 16>; 4] = [
+        std.simd.u8x16.from_array([64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49]),
+        std.simd.u8x16.from_array([48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33]),
+        std.simd.u8x16.from_array([32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17]),
+        std.simd.u8x16.from_array([16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]),
+    ]
+    let low = w.low + UP.to_u64()
+    let high = w.high + low
+    let at = 0u64
+    while at + 64 <= row.len() {
+        let change = std.simd.u8x64.load(row, at) - std.simd.u8x64.load(w.above, at)
+        std.simd.u8x64.store(change, mut w.changes, base + at)
+        let mask = ~(change == std.simd.u8x64.splat(0)).bitmask()
+        w.marks[at / 64] = mask
+        high = high + low * 64
+        at = at + 64
+        if mask == 0 { continue }
+        let sums = std.simd.u32x4.splat(0)
+        let weighted = std.simd.u32x4.splat(0)
+        for i in 0u64..4 {
+            let part = std.simd.u8x16.load(w.changes, base + at - 64 + i * 16)
+            sums = std.simd.u8x16.udot(sums, part, ones)
+            weighted = std.simd.u8x16.udot(weighted, part, falling[i])
+        }
+        high = high + std.simd.u32x4.reduce_add(weighted).to_u64()
+        low = low + std.simd.u32x4.reduce_add(sums).to_u64()
+    }
+    let last = at / 64
+    w.marks[last] = 0
+    let start = at
+    while at < row.len() {
+        let change = row[at].wrapping_sub(w.above[at])
+        w.changes[base + at] = change
+        if change != 0 { w.marks[last] = w.marks[last] | 1u64 << (at - start) }
+        low = low + change.to_u64()
+        high = high + low
+        at = at + 1
+    }
+    w.low = low % ADLER
+    w.high = high % ADLER
+    w.above.copy_from_slice(0, row, 0, row.len())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn next_change(marks: [u64], x: u64, width: u64) -> u64 {
+    let word = x / 16
+    if word >= marks.len() { return width }
+    let mask = marks[word] >> (x % 16 * 4) << (x % 16 * 4)
+    while mask == 0 {
+        word = word + 1
+        if word >= marks.len() { return width }
+        mask = marks[word]
+    }
+    word * 16 + std.u64.trailing_zeros(mask) / 4
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn change_at(w: Writer, base: u64, x: u64) -> u32 { std.bytes.load_u32_le(w.changes, base + x * 4) }
+
+@derive(Copy)
+priv struct Repeat {
+    pixels: u64
+    distance: u64
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn repeat_of(w: Writer, seen: u64, x: u64, base: u64) -> Repeat {
+    let none = Repeat { pixels: 0, distance: 0 }
+    if seen == 0 { return none }
+    let row = (seen - 1) / w.width
+    let column = (seen - 1) % w.width
+    let distance = (w.row - row) * (w.width * 4 + 1) + x * 4 - column * 4
+    if w.row - row >= KEPT_ROWS || distance > WINDOW { return none }
+    let from = row % KEPT_ROWS * w.width * 4
+    let most = w.width - std.num.max<u64>(x, column)
+    let count = 0u64
+    while count < most {
+        let old = std.simd.u8x64.load(w.changes, from + (column + count) * 4)
+        let new = std.simd.u8x64.load(w.changes, base + (x + count) * 4)
+        let differing = ~(old == new).bitmask()
+        if differing != 0 { return Repeat { pixels: std.num.min<u64>(most, count + std.u64.trailing_zeros(differing) / 4), distance } }
+        count = count + 16
+    }
+    Repeat { pixels: most, distance }
+}
+
+@overflow(wrap)
+priv fn Writer.pack(mut w: Writer, base: u64) {
+    let x = 0u64
+    while true {
+        let next = next_change(w.marks, x, w.width)
+        w.zeros = w.zeros + (next - x) * 4
+        if next == w.width { return }
+        x = next
+        w.end_zeros()
+        let change = change_at(w, base, x)
+        let after = if x + 1 < w.width { change_at(w, base, x + 1) } else { 0 }
+        let slot = ((change * 0x9E37_79B1 ^ after) * 0x85EB_CA77 >> (32 - PLACE_BITS)).to_u64()
+        let here = w.row * w.width + x
+        let seen = w.places[slot].to_u64()
+        w.places[slot] = (here + 1).to_u32()
+        let run = 1u64
+        if after == change {
+            run = 2
+            while x + run < w.width && change_at(w, base, x + run) == change { run = run + 1 }
+        }
+        let repeat = repeat_of(w, seen, x, base)
+        if repeat.pixels >= 2 && repeat.pixels > run {
+            w.step(repeat.pixels * 4, repeat.distance)
+            x = x + repeat.pixels
+        } else {
+            w.pixels.push(change)
+            w.fresh = w.fresh + 1
+            if run > 1 { w.step((run - 1) * 4, 4) }
+            x = x + run
+        }
+        w.last = w.changes[base + x * 4 - 1]
+    }
+}
+
+@overflow(wrap)
+pub fn Writer.add_row(mut w: Writer, row: [u8]) {
+    if is_blank(row) {
+        w.zeros = w.zeros + row.len() + 1
+        w.high = (w.high + w.low * (row.len() + 1)) % ADLER
+        for b in mut w.above { b = 0 }
+        w.row = w.row + 1
+        return
+    }
+    w.end_zeros()
+    w.step(UP.to_u64(), 0)
+    w.last = UP
+    let base = w.row % KEPT_ROWS * w.width * 4
+    w.compare(row, base)
+    w.pack(base)
+    w.row = w.row + 1
+}
+
+priv fn push_chunk_end(mut out: std.bytes.Bytes, from: u64) {
+    out.push_u32_be(std.hash.crc32(out.view_range(from, out.len())))
+}
+
+pub fn Writer.finish(mut w: Writer) -> Vec<u8> {
+    w.end_zeros()
+    w.step(END, 0)
+    let head = std.bytes.Bytes.with_capacity(64)
+    head.push_bytes(SIGNATURE)
+    head.push_u32_be(13)
+    head.push_str("IHDR")
+    head.push_u32_be(w.width.to_u32())
+    head.push_u32_be(w.height.to_u32())
+    head.push_bytes(b"\x08\x06\x00\x00\x00")
+    push_chunk_end(mut head, 12)
+    let data = head.len()
+    head.push_u32_be(0)
+    head.push_str("IDAT")
+    head.push_bytes(b"\x78\x01")
+    let out = deflate(head.view_of(), w.pixels, w.steps, 20)
+    out.push_u32_be((w.high << 16 | w.low).to_u32())
+    out.put_u32_be(data, (out.len() - data - 8).to_u32())
+    push_chunk_end(mut out, data + 4)
+    let end = out.len()
+    out.push_u32_be(0)
+    out.push_str("IEND")
+    push_chunk_end(mut out, end + 4)
+    out.into_vec()
+}

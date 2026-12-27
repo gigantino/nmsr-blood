@@ -1,0 +1,120 @@
+namespace nmsr.metal
+
+@derive(Copy)
+@repr(transparent)
+priv struct Object { priv raw: u64 }
+
+@derive(Copy)
+@repr(transparent)
+priv struct Class { priv raw: u64 }
+
+@derive(Copy)
+@repr(transparent)
+priv struct Address { priv raw: u64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Extent {
+    width: u64
+    height: u64
+    depth: u64
+}
+
+@derive(Copy)
+@repr(C)
+priv struct Viewport {
+    left: f64
+    top: f64
+    width: f64
+    height: f64
+    near: f64
+    far: f64
+}
+
+@derive(Copy)
+@repr(C)
+priv struct ClearColor {
+    red: f64
+    green: f64
+    blue: f64
+    alpha: f64
+}
+
+pub shareable extern service Calls {
+    priv fn default_device() -> Option<Object> = "MTLCreateSystemDefaultDevice"
+    priv fn push_pool() -> Address = "objc_autoreleasePoolPush"
+    priv fn pop_pool(pool: Address) = "objc_autoreleasePoolPop"
+    priv fn release(object: Object) = "objc_release"
+    priv fn copy_in(to: Address, @ptr from: [u32], bytes: u64) = "memcpy"
+    priv fn copy_out(@ptr mut to: [u8], from: Address, bytes: u64) = "memcpy"
+
+    @objc_class("NSString") priv fn text_class() -> Class
+    @objc_class("MTLTextureDescriptor") priv fn texture_class() -> Class
+    @objc_class("MTLRenderPassDescriptor") priv fn pass_class() -> Class
+    @objc_class("MTLDepthStencilDescriptor") priv fn depth_class() -> Class
+    @objc_class("MTLRenderPipelineDescriptor") priv fn pipeline_class() -> Class
+    @objc_class("MTLTileRenderPipelineDescriptor") priv fn tile_pipeline_class() -> Class
+    @objc("new") priv fn new(class: Class) -> Object
+    @objc("stringWithUTF8String:") priv fn text(class: Class, bytes: std.ffi.CStr) -> Object
+    @objc("UTF8String") priv fn bytes_of(text: Object) -> std.ffi.CStr
+    @objc("localizedDescription") priv fn description(error: Object) -> Object
+
+    @objc("name") priv fn name(device: Object) -> Object
+    @objc("supportsFamily:") priv fn is_family(device: Object, family: i64) -> bool
+    @objc("supportsTextureSampleCount:") priv fn has_samples(device: Object, count: u64) -> bool
+    @objc("newCommandQueue") priv fn new_queue(device: Object) -> Option<Object>
+    @objc("newLibraryWithSource:options:error:") priv fn new_library(device: Object, source: Object, options: Option<Object>, @ptr mut error: [u64]) -> Option<Object>
+    @objc("newFunctionWithName:") priv fn new_function(library: Object, name: Object) -> Option<Object>
+    @objc("newRenderPipelineStateWithDescriptor:error:") priv fn new_pipeline(device: Object, from: Object, @ptr mut error: [u64]) -> Option<Object>
+    @objc("newRenderPipelineStateWithTileDescriptor:options:reflection:error:") priv fn new_tile_pipeline(device: Object, from: Object, options: u64, reflection: Option<Object>, @ptr mut error: [u64]) -> Option<Object>
+    @objc("newDepthStencilStateWithDescriptor:") priv fn new_depth_rule(device: Object, from: Object) -> Option<Object>
+    @objc("newBufferWithLength:options:") priv fn new_buffer(device: Object, bytes: u64, options: u64) -> Option<Object>
+    @objc("newTextureWithDescriptor:") priv fn new_texture(device: Object, from: Object) -> Option<Object>
+    @objc("contents") priv fn contents(buffer: Object) -> Address
+
+    @objc("setVertexFunction:") priv fn set_vertex_function(to: Object, function: Object)
+    @objc("setFragmentFunction:") priv fn set_fragment_function(to: Object, function: Object)
+    @objc("setTileFunction:") priv fn set_tile_function(to: Object, function: Object)
+    @objc("setRasterSampleCount:") priv fn set_raster_samples(to: Object, count: u64)
+    @objc("setThreadgroupSizeMatchesTileSize:") priv fn set_whole_tiles(to: Object, value: bool)
+    @objc("setDepthAttachmentPixelFormat:") priv fn set_depth_format(to: Object, format: u64)
+    @objc("colorAttachments") priv fn colors(of: Object) -> Object
+    @objc("depthAttachment") priv fn depth(of: Object) -> Object
+    @objc("objectAtIndexedSubscript:") priv fn at(list: Object, index: u64) -> Object
+    @objc("setPixelFormat:") priv fn set_format(to: Object, format: u64)
+    @objc("setBlendingEnabled:") priv fn set_blending(to: Object, value: bool)
+    @objc("setDestinationRGBBlendFactor:") priv fn set_kept_color(to: Object, factor: u64)
+    @objc("setDestinationAlphaBlendFactor:") priv fn set_kept_alpha(to: Object, factor: u64)
+    @objc("setDepthCompareFunction:") priv fn set_depth_test(to: Object, function: u64)
+    @objc("setDepthWriteEnabled:") priv fn set_depth_write(to: Object, value: bool)
+    @objc("setTextureType:") priv fn set_type(to: Object, kind: u64)
+    @objc("setWidth:") priv fn set_width(to: Object, value: u64)
+    @objc("setHeight:") priv fn set_height(to: Object, value: u64)
+    @objc("setSampleCount:") priv fn set_samples(to: Object, count: u64)
+    @objc("setStorageMode:") priv fn set_storage(to: Object, mode: u64)
+    @objc("setUsage:") priv fn set_usage(to: Object, usage: u64)
+    @objc("setTexture:") priv fn set_texture(to: Object, texture: Object)
+    @objc("setLoadAction:") priv fn set_load(to: Object, action: u64)
+    @objc("setStoreAction:") priv fn set_store(to: Object, action: u64)
+    @objc("setClearColor:") priv fn set_clear_color(to: Object, move color: ClearColor)
+    @objc("setClearDepth:") priv fn set_clear_depth(to: Object, depth: f64)
+    @objc("setRenderTargetWidth:") priv fn set_target_width(to: Object, value: u64)
+    @objc("setRenderTargetHeight:") priv fn set_target_height(to: Object, value: u64)
+
+    @objc("commandBuffer") priv fn commands(queue: Object) -> Option<Object>
+    @objc("renderCommandEncoderWithDescriptor:") priv fn encoder(commands: Object, pass: Object) -> Option<Object>
+    @objc("setViewport:") priv fn use_viewport(encoder: Object, move viewport: Viewport)
+    @objc("setRenderPipelineState:") priv fn use_pipeline(encoder: Object, pipeline: Object)
+    @objc("setDepthStencilState:") priv fn use_depth_rule(encoder: Object, rule: Object)
+    @objc("setVertexBuffer:offset:atIndex:") priv fn use_vertex_buffer(encoder: Object, buffer: Object, offset: u64, index: u64)
+    @objc("setFragmentBuffer:offset:atIndex:") priv fn use_fragment_buffer(encoder: Object, buffer: Object, offset: u64, index: u64)
+    @objc("setTileBuffer:offset:atIndex:") priv fn use_tile_buffer(encoder: Object, buffer: Object, offset: u64, index: u64)
+    @objc("drawPrimitives:vertexStart:vertexCount:") priv fn draw(encoder: Object, kind: u64, first: u64, count: u64)
+    @objc("tileWidth") priv fn tile_width(encoder: Object) -> u64
+    @objc("tileHeight") priv fn tile_height(encoder: Object) -> u64
+    @objc("dispatchThreadsPerTile:") priv fn run_on_tiles(encoder: Object, move threads: Extent)
+    @objc("endEncoding") priv fn end(encoder: Object)
+    @objc("commit") priv fn commit(commands: Object)
+    @objc("waitUntilCompleted") priv fn wait(commands: Object)
+    @objc("status") priv fn status(commands: Object) -> u64
+}

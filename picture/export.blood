@@ -2,9 +2,9 @@ namespace nmsr.picture
 
 priv const SHADOW_DROP: f32 = 0.01
 
-pub fn export_model(r: nmsr.request.Request, player: nmsr.players.Player, wardrobe: nmsr.armor.Wardrobe) -> str needs { Online } fails { Error } {
+pub fn export_model(r: nmsr.request.Request, player: nmsr.players.Player, props: Props) -> str needs { Online } fails { Error } {
     let look = dress(r, player, false)?
-    add_shadow_and_armor(mut look.textures, r, wardrobe)?
+    add_props(mut look.textures, r, props)?
     if look.context.ears is .Some(ears) && ears.wing is .Some(_) && !look.textures.contains(.Wings) {
         let (w, h) = nmsr.parts.Texture.Wings.size()
         look.textures.insert(.Wings, nmsr.skin.blank(w, h))

@@ -1,0 +1,296 @@
+namespace nmsr.metal
+
+priv const APPLE_4: i64 = 1004
+priv const MULTISAMPLED: u64 = 4
+priv const PLAIN: u64 = 2
+priv const COLOR_FORMAT: u64 = 70
+priv const DEPTH_FORMAT: u64 = 252
+priv const MEMORYLESS: u64 = 3
+priv const TARGET: u64 = 4
+priv const SHARED: u64 = 0
+priv const CLEAR: u64 = 2
+priv const DISCARD: u64 = 0
+priv const ONE_MINUS_ALPHA: u64 = 5
+priv const AT_LEAST: u64 = 6
+priv const TRIANGLES: u64 = 3
+priv const COMPLETED: u64 = 4
+
+priv const MOST_AT_ONCE: u64 = 8
+priv const HEAD_WORDS: u64 = 4
+priv const PANEL_WORDS: u64 = 32
+priv const PAINT_WORDS: u64 = 4
+
+pub struct Unavailable { pub reason: str }
+
+@derive(Copy)
+priv struct Slot {
+    number: u64
+    pass: Object
+    width: u64
+    height: u64
+    data: Object
+    data_bytes: u64
+    out: Object
+    out_bytes: u64
+}
+
+priv struct Spare {
+    slots: Vec<Slot>
+    made: u64
+}
+
+@derive(Copy)
+priv struct Flight {
+    commands: Object
+    slot: u64
+}
+
+pub struct Gpu {
+    pub name: str
+    device: Object
+    queue: Object
+    shapes: Object
+    finish: Object
+    solid: Object
+    glass: Object
+    samples: u64
+    turns: std.sync.Semaphore
+    spare: std.sync.Mutex<Spare>
+    flights: std.sync.Channel<Flight>
+    landed: Vec<std.sync.Semaphore>
+}
+
+pub struct Job {
+    pub width: u64
+    pub height: u64
+    pub view_width: u64
+    pub view_height: u64
+    pub glass_panels: u64
+    pub panels: u64
+    pub paints: u64
+    pub words: Vec<u32>
+}
+
+priv fn text(s: str) -> Object needs { Calls } {
+    provide { std.mem.Arena } { Calls.text(Calls.text_class(), std.ffi.CStr.from_str(s) ?? c"") }
+}
+
+priv fn read_text(text: Object) -> str needs { Calls } { Calls.bytes_of(text).to_str() ?? "" }
+
+priv fn refused(doing: str, error: [u64; 1]) -> Unavailable needs { Calls } {
+    Unavailable { reason: if error[0] == 0 { "could not $doing" } else { "could not $doing: ${read_text(Calls.description(Object { raw: error[0] }))}" } }
+}
+
+priv fn function(library: Object, name: str) -> Object needs { Calls } fails { Unavailable } {
+    Calls.new_function(library, text(name)) ?? fail Unavailable { reason: "the shader has no $name" }
+}
+
+priv fn shapes_pipeline(device: Object, library: Object, samples: u64) -> Object needs { Calls } fails { Unavailable } {
+    let wanted = Calls.new(Calls.pipeline_class())
+    defer Calls.release(wanted)
+    let place = function(library, "place")?
+    defer Calls.release(place)
+    let color_of = function(library, "color")?
+    defer Calls.release(color_of)
+    Calls.set_vertex_function(wanted, place)
+    Calls.set_fragment_function(wanted, color_of)
+    Calls.set_raster_samples(wanted, samples)
+    Calls.set_depth_format(wanted, DEPTH_FORMAT)
+    let color = Calls.at(Calls.colors(wanted), 0)
+    Calls.set_format(color, COLOR_FORMAT)
+    Calls.set_blending(color, true)
+    Calls.set_kept_color(color, ONE_MINUS_ALPHA)
+    Calls.set_kept_alpha(color, ONE_MINUS_ALPHA)
+    let error: [u64; 1] = [0]
+    Calls.new_pipeline(device, wanted, mut error) ?? fail refused("prepare drawing", error)
+}
+
+priv fn finish_pipeline(device: Object, library: Object, samples: u64) -> Object needs { Calls } fails { Unavailable } {
+    let wanted = Calls.new(Calls.tile_pipeline_class())
+    defer Calls.release(wanted)
+    let finish = function(library, "finish")?
+    defer Calls.release(finish)
+    Calls.set_tile_function(wanted, finish)
+    Calls.set_raster_samples(wanted, samples)
+    Calls.set_whole_tiles(wanted, true)
+    Calls.set_format(Calls.at(Calls.colors(wanted), 0), COLOR_FORMAT)
+    let error: [u64; 1] = [0]
+    Calls.new_tile_pipeline(device, wanted, 0, .None, mut error) ?? fail refused("prepare finishing", error)
+}
+
+priv fn depth_rule(device: Object, writes: bool) -> Object needs { Calls } fails { Unavailable } {
+    let wanted = Calls.new(Calls.depth_class())
+    defer Calls.release(wanted)
+    Calls.set_depth_test(wanted, AT_LEAST)
+    Calls.set_depth_write(wanted, writes)
+    Calls.new_depth_rule(device, wanted) ?? fail Unavailable { reason: "could not prepare the depth test" }
+}
+
+priv fn open(samples: u64) -> Gpu needs { Calls } fails { Unavailable } {
+    let device = Calls.default_device() ?? fail Unavailable { reason: "there is no Metal device" }
+    if !Calls.is_family(device, APPLE_4) { fail Unavailable { reason: "only Apple's own GPUs can draw this" } }
+    if !Calls.has_samples(device, samples) { fail Unavailable { reason: "the GPU cannot take $samples samples per pixel" } }
+    let error: [u64; 1] = [0]
+    let library = Calls.new_library(device, text(SHADER), .None, mut error) ?? fail refused("compile the shader", error)
+    defer Calls.release(library)
+    Gpu {
+        name: read_text(Calls.name(device))
+        device
+        queue: Calls.new_queue(device) ?? fail Unavailable { reason: "could not open a command queue" }
+        shapes: shapes_pipeline(device, library, samples)?
+        finish: finish_pipeline(device, library, samples)?
+        solid: depth_rule(device, true)?
+        glass: depth_rule(device, false)?
+        samples
+        turns: std.sync.Semaphore.new(MOST_AT_ONCE)
+        spare: std.sync.Mutex.new(Spare { slots: [], made: 0 })
+        flights: std.sync.Channel.unbounded()
+        landed: Vec.from_fn(MOST_AT_ONCE, { _ => std.sync.Semaphore.new(0) })
+    }
+}
+
+pub fn Gpu.open(samples: u32) -> Gpu needs { Calls } fails { Unavailable } {
+    if !(std.os.target() is .MacOs) { fail Unavailable { reason: "Metal needs a Mac" } }
+    let pool = Calls.push_pool()
+    defer Calls.pop_pool(pool)
+    open(samples.to_u64())?
+}
+
+priv fn target(gpu: Gpu, format: u64, width: u64, height: u64) -> Option<Object> needs { Calls } {
+    let wanted = Calls.new(Calls.texture_class())
+    defer Calls.release(wanted)
+    Calls.set_type(wanted, if gpu.samples > 1 { MULTISAMPLED } else { PLAIN })
+    Calls.set_format(wanted, format)
+    Calls.set_width(wanted, width)
+    Calls.set_height(wanted, height)
+    Calls.set_samples(wanted, gpu.samples)
+    Calls.set_storage(wanted, MEMORYLESS)
+    Calls.set_usage(wanted, TARGET)
+    Calls.new_texture(gpu.device, wanted)
+}
+
+priv fn attach(to: Object, texture: Object) needs { Calls } {
+    Calls.set_texture(to, texture)
+    Calls.set_load(to, CLEAR)
+    Calls.set_store(to, DISCARD)
+    Calls.release(texture)
+}
+
+priv fn fit(gpu: Gpu, mut slot: Slot, job: Job) -> Option<()> needs { Calls } {
+    if slot.width < job.width || slot.height < job.height {
+        let width = std.num.max<u64>(slot.width, job.width)
+        let height = std.num.max<u64>(slot.height, job.height)
+        let color = Calls.at(Calls.colors(slot.pass), 0)
+        attach(color, target(gpu, COLOR_FORMAT, width, height)?)
+        Calls.set_clear_color(color, move ClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 })
+        let depth = Calls.depth(slot.pass)
+        attach(depth, target(gpu, DEPTH_FORMAT, width, height)?)
+        Calls.set_clear_depth(depth, 0.0)
+        slot.width = width
+        slot.height = height
+    }
+    let data_bytes = job.words.len() * 4
+    if slot.data_bytes < data_bytes {
+        let data = Calls.new_buffer(gpu.device, data_bytes, SHARED)?
+        if slot.data_bytes > 0 { Calls.release(slot.data) }
+        slot.data = data
+        slot.data_bytes = data_bytes
+    }
+    let out_bytes = job.width * job.height * 4
+    if slot.out_bytes < out_bytes {
+        let out = Calls.new_buffer(gpu.device, out_bytes, SHARED)?
+        if slot.out_bytes > 0 { Calls.release(slot.out) }
+        slot.out = out
+        slot.out_bytes = out_bytes
+    }
+    .Some(())
+}
+
+priv fn send(gpu: Gpu, slot: Slot, job: Job) -> Option<Object> needs { Calls } {
+    Calls.copy_in(Calls.contents(slot.data), job.words, job.words.len() * 4)
+    Calls.set_target_width(slot.pass, job.width)
+    Calls.set_target_height(slot.pass, job.height)
+    let commands = Calls.commands(gpu.queue)?
+    let encoder = Calls.encoder(commands, slot.pass)?
+    let corners = HEAD_WORDS * 4
+    let paints = corners + job.panels * PANEL_WORDS * 4
+    Calls.use_viewport(encoder, move Viewport { left: 0.0, top: 0.0, width: job.view_width.to_f64(), height: job.view_height.to_f64(), near: 0.0, far: 1.0 })
+    Calls.use_pipeline(encoder, gpu.shapes)
+    Calls.use_vertex_buffer(encoder, slot.data, corners, 0)
+    Calls.use_fragment_buffer(encoder, slot.data, paints, 0)
+    Calls.use_fragment_buffer(encoder, slot.data, paints + job.paints * PAINT_WORDS * 4, 1)
+    if job.glass_panels > 0 {
+        Calls.use_depth_rule(encoder, gpu.glass)
+        Calls.draw(encoder, TRIANGLES, 0, job.glass_panels * 6)
+    }
+    if job.panels > job.glass_panels {
+        Calls.use_depth_rule(encoder, gpu.solid)
+        Calls.draw(encoder, TRIANGLES, job.glass_panels * 6, (job.panels - job.glass_panels) * 6)
+    }
+    Calls.use_pipeline(encoder, gpu.finish)
+    Calls.use_tile_buffer(encoder, slot.data, 0, 0)
+    Calls.use_tile_buffer(encoder, slot.out, 0, 1)
+    Calls.run_on_tiles(encoder, move Extent { width: Calls.tile_width(encoder), height: Calls.tile_height(encoder), depth: 1 })
+    Calls.end(encoder)
+    Calls.commit(commands)
+    .Some(commands)
+}
+
+priv fn read_rows(slot: Slot, job: Job, take: [u8] -> ()) needs { Calls } {
+    let from = Calls.contents(slot.out)
+    let stride = job.width * 4
+    let row: Vec<u8> = Vec.filled<u8>(stride, 0)
+    for y in 0..job.height {
+        Calls.copy_out(mut row, Address { raw: from.raw + y * stride }, stride)
+        take(row)
+    }
+}
+
+priv fn draw_in(gpu: Gpu, mut slot: Slot, job: Job, take: [u8] -> ()) -> Option<()> needs { Calls } {
+    fit(gpu, mut slot, job)?
+    let commands = send(gpu, slot, job)?
+    if gpu.flights.send(Flight { commands, slot: slot.number }) is .Ok(_) { gpu.landed[slot.number].acquire(1) } else { Calls.wait(commands) }
+    if Calls.status(commands) != COMPLETED { return .None }
+    read_rows(slot, job, take)
+    .Some(())
+}
+
+priv fn new_slot(mut spare: Spare) -> Slot needs { Calls } {
+    spare.made = spare.made + 1
+    let nothing = Object { raw: 0 }
+    Slot { number: spare.made - 1, pass: Calls.new(Calls.pass_class()), width: 0, height: 0, data: nothing, data_bytes: 0, out: nothing, out_bytes: 0 }
+}
+
+pub fn Gpu.draw(gpu: Gpu, job: Job, take: [u8] -> ()) -> bool needs { Calls } {
+    gpu.turns.with_permit(1) {
+        let pool = Calls.push_pool()
+        defer Calls.pop_pool(pool)
+        let slot = gpu.spare.with { mut spare => spare.slots.pop() ?? new_slot(mut spare) }
+        let drawn = draw_in(gpu, mut slot, job, take)
+        gpu.spare.with { mut spare => spare.slots.push(slot) }
+        drawn is .Some(_)
+    }
+}
+
+pub fn Gpu.watch(gpu: Gpu) needs { Calls } {
+    loop {
+        let flight = gpu.flights.recv() catch { std.sync.ChannelClosed { .. } => return }
+        Calls.wait(flight.commands)
+        gpu.landed[flight.slot].release(1)
+    }
+}
+
+pub fn Gpu.close(gpu: Gpu) { gpu.flights.close() }
+
+priv fn end_slot(slot: Slot) needs { Calls } {
+    Calls.release(slot.pass)
+    if slot.data_bytes > 0 { Calls.release(slot.data) }
+    if slot.out_bytes > 0 { Calls.release(slot.out) }
+}
+
+pub fn end(move gpu: Gpu) needs { Calls } {
+    let Gpu { device, queue, shapes, finish, solid, glass, spare, flights, .. } = gpu
+    for slot in std.sync.Mutex.into_inner(move spare).slots { end_slot(slot) }
+    std.sync.Channel.release(move flights)
+    for object in [shapes, finish, solid, glass, queue, device] { Calls.release(object) }
+}

@@ -35,14 +35,21 @@ priv fn view(parts: Vec<nmsr.parts.Part>, roll: f32, samples: u32) -> image.Imag
     nmsr.skin.paste(mut blue_then_red, filled(32, 64, RED_GLASS), nmsr.skin.Area { x: 0, y: 0, w: 32, h: 64 }, 32, 0)
     textures.insert(.Armor, blue_then_red)
     let size = Size { width: 16, height: 16 }
-    draw(Scene {
+    let img = nmsr.skin.blank(size.width, size.height)
+    let done = 0u64
+    let scene = Scene {
         parts: parts.clone()
         textures
         camera: Camera { look_at: math.Vec3.ZERO, distance: 10.0, yaw: 0.0, pitch: 0.0, roll, lens: .Orthographic(4.0), size }
         sun: FLAT_LIGHT
         size
         samples
-    })?
+    }
+    draw_rows(scene, { row => {
+        img.pixels.copy_from_slice(done, row, 0, row.len())
+        done = done + row.len()
+    } })?
+    img
 }
 
 priv fn has_soft_edges(img: image.Image) -> bool {

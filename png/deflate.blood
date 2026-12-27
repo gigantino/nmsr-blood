@@ -1,0 +1,251 @@
+namespace nmsr.png
+
+priv const SYMBOLS: u64 = 286
+priv const DISTANCES: u64 = 30
+priv const END: u64 = 256
+priv const LONGEST: u64 = 258
+priv const LONGEST_SYMBOL: u64 = 285
+priv const LENGTH_ORDER: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+@derive(Copy)
+priv struct Step {
+    pixels: u32
+    length: u32
+    distance: u32
+}
+
+@derive(Copy)
+priv struct Tail {
+    symbol: u64
+    extra: u64
+    width: u64
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn length_tail(length: u64) -> Tail {
+    if length == LONGEST { return Tail { symbol: LONGEST_SYMBOL, extra: 0, width: 0 } }
+    let rest = length - 3
+    if rest < 8 { return Tail { symbol: 257 + rest, extra: 0, width: 0 } }
+    let width = 61 - std.u64.leading_zeros(rest)
+    Tail { symbol: 261 + width * 4 + (rest >> width & 3), extra: rest & (1u64 << width) - 1, width }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn distance_tail(distance: u64) -> Tail {
+    let rest = distance - 1
+    if rest < 4 { return Tail { symbol: rest, extra: 0, width: 0 } }
+    let width = 62 - std.u64.leading_zeros(rest)
+    Tail { symbol: 2 + width * 2 + (rest >> width & 1), extra: rest & (1u64 << width) - 1, width }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn longest_ones(length: u64) -> u64 { if length < LONGEST * 2 { 0 } else { length / LONGEST - 1 } }
+
+@inline(always)
+@overflow(wrap)
+priv fn next_length(left: u64) -> u64 {
+    if left <= LONGEST { return left }
+    if left < LONGEST + 3 { LONGEST - 3 } else { LONGEST }
+}
+
+@derive(Copy)
+priv struct Bits {
+    at: u64
+    held: u64
+    count: u64
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Bits.add(mut bits: Bits, value: u64, count: u64) {
+    bits.held = bits.held | value << bits.count
+    bits.count = bits.count + count
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Bits.add_code(mut bits: Bits, code: Code) { bits.add(code.bits, code.length) }
+
+@inline(always)
+@overflow(wrap)
+priv fn Bits.flush(mut bits: Bits, mut out: [u8]) {
+    std.bytes.store_u64_le_slice(mut out, bits.at, bits.held)
+    let whole = bits.count >> 3
+    bits.at = bits.at + whole
+    bits.held = bits.held >> (whole << 3)
+    bits.count = bits.count & 7
+}
+
+@derive(Copy)
+priv struct Run {
+    symbol: u64
+    extra: u64
+    width: u64
+}
+
+priv fn runs_of(lengths: [u64]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let i = 0u64
+    while i < lengths.len() {
+        let length = lengths[i]
+        let count = 1u64
+        while i + count < lengths.len() && lengths[i + count] == length { count = count + 1 }
+        i = i + count
+        if length > 0 {
+            out.push(Run { symbol: length, extra: 0, width: 0 })
+            count = count - 1
+        }
+        while count > 0 {
+            let most: u64 = if length > 0 { 6 } else { 138 }
+            let taken = std.num.min<u64>(count, most)
+            if taken < 3 {
+                for _ in 0..taken { out.push(Run { symbol: length, extra: 0, width: 0 }) }
+            } else if length > 0 {
+                out.push(Run { symbol: 16, extra: taken - 3, width: 2 })
+            } else if taken < 11 {
+                out.push(Run { symbol: 17, extra: taken - 3, width: 3 })
+            } else {
+                out.push(Run { symbol: 18, extra: taken - 11, width: 7 })
+            }
+            count = count - taken
+        }
+    }
+    out
+}
+
+priv fn used_length(lengths: Vec<u64>, least: u64) -> u64 {
+    let count = lengths.len()
+    while count > least && lengths[count - 1] == 0 { count = count - 1 }
+    count
+}
+
+priv fn write_lengths(mut bits: Bits, mut out: [u8], symbols: Vec<u64>, distances: Vec<u64>) {
+    let symbol_count = used_length(symbols, 257)
+    let distance_count = used_length(distances, 1)
+    let all: Vec<u64> = Vec.from_fn(symbol_count + distance_count, { i => if i < symbol_count { symbols[i] } else { distances[i - symbol_count] } })
+    let runs = runs_of(all)
+    let counts: [u32; 19] = [0; 19]
+    for run in runs { counts[run.symbol] = counts[run.symbol] + 1 }
+    let lengths = code_lengths(counts, 7)
+    let codes = codes_from(lengths)
+    let written = 19u64
+    while written > 4 && lengths[LENGTH_ORDER[written - 1]] == 0 { written = written - 1 }
+    bits.add(1 | 2 << 1 | (symbol_count - 257) << 3 | (distance_count - 1) << 8 | (written - 4) << 13, 17)
+    bits.flush(mut out)
+    for i in 0..written {
+        bits.add(lengths[LENGTH_ORDER[i]], 3)
+        bits.flush(mut out)
+    }
+    for run in runs {
+        bits.add_code(codes[run.symbol])
+        bits.add(run.extra, run.width)
+        bits.flush(mut out)
+    }
+}
+
+priv struct Tally {
+    symbols: [u32; 286]
+    distances: [u32; 30]
+    extra: u64
+}
+
+@overflow(wrap)
+priv fn tally(pixels: [u32], steps: [Step]) -> Tally {
+    let out = Tally { symbols: [0; 286], distances: [0; 30], extra: 0 }
+    for pixel in pixels {
+        out.symbols[(pixel & 255).to_u64()] = out.symbols[(pixel & 255).to_u64()] + 1
+        out.symbols[(pixel >> 8 & 255).to_u64()] = out.symbols[(pixel >> 8 & 255).to_u64()] + 1
+        out.symbols[(pixel >> 16 & 255).to_u64()] = out.symbols[(pixel >> 16 & 255).to_u64()] + 1
+        out.symbols[(pixel >> 24).to_u64()] = out.symbols[(pixel >> 24).to_u64()] + 1
+    }
+    for step in steps {
+        if step.distance == 0 {
+            out.symbols[step.length.to_u64()] = out.symbols[step.length.to_u64()] + 1
+            continue
+        }
+        let far = distance_tail(step.distance.to_u64())
+        let longest = longest_ones(step.length.to_u64())
+        out.symbols[LONGEST_SYMBOL] = out.symbols[LONGEST_SYMBOL] + longest.to_u32()
+        out.distances[far.symbol] = out.distances[far.symbol] + longest.to_u32()
+        out.extra = out.extra + far.width * longest
+        let left = step.length.to_u64() - longest * LONGEST
+        while left > 0 {
+            let length = next_length(left)
+            let near = length_tail(length)
+            out.symbols[near.symbol] = out.symbols[near.symbol] + 1
+            out.distances[far.symbol] = out.distances[far.symbol] + 1
+            out.extra = out.extra + near.width + far.width
+            left = left - length
+        }
+    }
+    out.distances[0] = out.distances[0] + 1
+    out.distances[1] = out.distances[1] + 1
+    out
+}
+
+priv fn bits_needed(tally: Tally, symbols: Vec<u64>, distances: Vec<u64>) -> u64 {
+    let total = tally.extra
+    for i in 0..SYMBOLS { total = total + tally.symbols[i].to_u64() * symbols[i] }
+    for i in 0..DISTANCES { total = total + tally.distances[i].to_u64() * distances[i] }
+    total
+}
+
+@overflow(wrap)
+priv fn write_steps(mut bits: Bits, mut out: [u8], pixels: [u32], steps: [Step], symbols: [Code], distances: [Code]) {
+    let at = 0u64
+    for step in steps {
+        for _ in 0..step.pixels {
+            let pixel = pixels[at]
+            at = at + 1
+            bits.add_code(symbols[(pixel & 255).to_u64()])
+            bits.add_code(symbols[(pixel >> 8 & 255).to_u64()])
+            bits.add_code(symbols[(pixel >> 16 & 255).to_u64()])
+            bits.add_code(symbols[(pixel >> 24).to_u64()])
+            bits.flush(mut out)
+        }
+        if step.distance == 0 {
+            bits.add_code(symbols[step.length.to_u64()])
+            bits.flush(mut out)
+            continue
+        }
+        let far = distance_tail(step.distance.to_u64())
+        let far_code = distances[far.symbol]
+        let longest = longest_ones(step.length.to_u64())
+        for _ in 0..longest {
+            bits.add_code(symbols[LONGEST_SYMBOL])
+            bits.add_code(far_code)
+            bits.add(far.extra, far.width)
+            bits.flush(mut out)
+        }
+        let left = step.length.to_u64() - longest * LONGEST
+        while left > 0 {
+            let length = next_length(left)
+            let near = length_tail(length)
+            bits.add_code(symbols[near.symbol])
+            bits.add(near.extra, near.width)
+            bits.add_code(far_code)
+            bits.add(far.extra, far.width)
+            bits.flush(mut out)
+            left = left - length
+        }
+    }
+}
+
+priv const LONGEST_HEADER: u64 = 400
+
+priv fn deflate(before: [u8], pixels: [u32], steps: [Step], room_after: u64) -> std.bytes.Bytes {
+    let counts = tally(pixels, steps)
+    let symbols = code_lengths(counts.symbols, LONGEST_CODE)
+    let distances = code_lengths(counts.distances, LONGEST_CODE)
+    let size = LONGEST_HEADER + bits_needed(counts, symbols, distances) / 8
+    let out = std.bytes.Bytes.zeroed(before.len() + size + room_after + 8)
+    out.copy_from_slice(0, before, 0, before.len())
+    let bits = Bits { at: before.len(), held: 0, count: 0 }
+    write_lengths(mut bits, mut out.slice_mut(0, out.len()), symbols, distances)
+    write_steps(mut bits, mut out.slice_mut(0, out.len()), pixels, steps, codes_from(symbols), codes_from(distances))
+    out.truncate(bits.at + (bits.count + 7) / 8)
+    out
+}

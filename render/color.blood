@@ -1,0 +1,45 @@
+namespace nmsr.render
+
+@inline(always)
+priv fn whole(v: simd<f32, 4>) -> simd<u32, 4> {
+    let xs = std.simd.f32x4.to_array(v)
+    std.simd.u32x4.from_array([xs[0].to_u32(), xs[1].to_u32(), xs[2].to_u32(), xs[3].to_u32()])
+}
+
+@inline(always)
+priv fn floats(v: simd<u32, 4>) -> simd<f32, 4> {
+    let xs = std.simd.u32x4.to_array(v)
+    std.simd.f32x4.from_array([xs[0].to_f32(), xs[1].to_f32(), xs[2].to_f32(), xs[3].to_f32()])
+}
+
+@inline(always)
+priv fn least(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.select(a < b, a, b) }
+
+@inline(always)
+priv fn channels(color: u32) -> simd<f32, 4> {
+    floats(std.simd.u32x4.splat(color) >> std.simd.u32x4.from_array([0, 8, 16, 24]) & std.simd.u32x4.splat(255))
+}
+
+@inline(always)
+priv fn joined(channels: simd<u32, 4>) -> u32 {
+    std.simd.u32x4.reduce_add(channels << std.simd.u32x4.from_array([0, 8, 16, 24]))
+}
+
+@inline(always)
+priv fn rounded(channels: simd<f32, 4>) -> u32 { joined(whole(channels + std.simd.f32x4.splat(0.5))) }
+
+@inline(always)
+priv fn lit(channels: simd<f32, 4>, light: f32) -> u32 {
+    rounded(channels * std.simd.f32x4.from_array([light, light, light, 1.0]))
+}
+
+@inline(always)
+priv fn blend(over: u32, under: simd<u32, 4>) -> simd<u32, 4> {
+    let pair = std.simd.u32x4.splat(0x00FF00FF)
+    let half = std.simd.u32x4.splat(0x00800080)
+    let eight = std.simd.u32x4.splat(8)
+    let keep = std.simd.u32x4.splat(255 - (over >> 24))
+    let a = (under & pair) * keep + half
+    let b = (under >> eight & pair) * keep + half
+    std.simd.u32x4.splat(over) + ((a + (a >> eight & pair)) >> eight & pair | (b + (b >> eight & pair)) & ~pair)
+}

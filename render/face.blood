@@ -1,0 +1,259 @@
+namespace nmsr.render
+
+priv const PIXEL: i64 = 256
+priv const HALF_PIXEL: i64 = 128
+priv const SAMPLE_STEP: i64 = 16
+priv const MOST_SAMPLES: u64 = 16
+priv const OUTLINE: [u64; 5] = [0, 1, 3, 2, 0]
+
+priv struct Grid {
+    lanes: u64
+    offsets: [[i64; 2]; 16]
+    middles: [[f64; 2]; 16]
+}
+
+priv fn middle_of(mask: u32, offsets: [[i64; 2]; 16]) -> [f64; 2] {
+    let x = 0i64
+    let y = 0i64
+    let count = 0i64
+    for i in 0..MOST_SAMPLES {
+        if mask >> i.to_u32() & 1 == 0 { continue }
+        x = x + offsets[i][0]
+        y = y + offsets[i][1]
+        count = count + SAMPLE_STEP
+    }
+    if count == 0 { return [0.0, 0.0] }
+    [x.to_f64() / count.to_f64(), y.to_f64() / count.to_f64()]
+}
+
+priv fn grid_of(samples: [[i64; 2]]) -> Grid {
+    let offsets: [[i64; 2]; 16] = [[0, 0]; 16]
+    for i in 0..MOST_SAMPLES { offsets[i] = samples[i % samples.len()] }
+    let middles: [[f64; 2]; 16] = [[0.0, 0.0]; 16]
+    for i in 0..MOST_SAMPLES { middles[i] = middle_of(i.to_u32(), offsets) }
+    Grid { lanes: std.num.max<u64>(4, samples.len()), offsets, middles }
+}
+
+priv fn grid_for(samples: u32) -> Grid {
+    match samples {
+        2 => grid_of([[4, 4], [-4, -4]])
+        4 => grid_of([[-2, -6], [6, -2], [-6, 2], [2, 6]])
+        8 => grid_of([[1, -3], [-1, 3], [5, 1], [-3, -5], [-5, 5], [-7, -1], [3, 7], [7, -7]])
+        16 => grid_of([[1, 1], [-1, -3], [-3, 2], [4, -1], [-5, -2], [2, 5], [5, 3], [3, -5], [-2, 6], [0, -7], [-4, -6], [-6, 4], [-8, 0], [7, -4], [6, 7], [-7, -8]])
+        _ => grid_of([[0, 0]])
+    }
+}
+
+@derive(Copy)
+priv struct Corner {
+    x: f64
+    y: f64
+    w: f64
+}
+
+priv struct Edge {
+    across: i64
+    down: i64
+    start: i64
+    low: i64
+    high: i64
+    offsets: [i64; 16]
+}
+
+@derive(Copy)
+priv struct Plane {
+    start: f64
+    across: f64
+    down: f64
+}
+
+@inline(always)
+priv fn value_at(plane: Plane, x: f64, y: f64) -> f64 { plane.start + plane.across * x + plane.down * y }
+
+priv struct Face {
+    edges: [Edge; 5]
+    sides: u64
+    top: i64
+    bottom: i64
+    depth: Plane
+    q: Plane
+    u: Plane
+    v: Plane
+    lifts: [f32; 16]
+    light: f32
+    window: Window
+    paint: u64
+    first: u64
+    cover: Cover
+    is_trimmed: bool
+    bounds: [Plane; 4]
+    keeps_depth: bool
+}
+
+priv fn on_screen(p: Point, size: Size) -> Corner {
+    Corner { x: (p.w + p.x) * 0.5 * size.width.to_f64(), y: (p.w - p.y) * 0.5 * size.height.to_f64(), w: p.w }
+}
+
+priv fn between(a: Corner, b: Corner, share: f64) -> Corner {
+    Corner { x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share, w: a.w + (b.w - a.w) * share }
+}
+
+priv fn outline(panel: Panel, size: Size) -> Vec<Corner> {
+    let kept: Vec<Corner> = Vec.with_capacity(5)
+    for i in 0..4 {
+        let a = panel.corners[OUTLINE[i]]
+        let b = panel.corners[OUTLINE[i + 1]]
+        let ahead = a.w - a.z
+        let next = b.w - b.z
+        if ahead >= 0.0 { kept.push(on_screen(a, size)) }
+        if (ahead >= 0.0) != (next >= 0.0) { kept.push(between(on_screen(a, size), on_screen(b, size), ahead / (ahead - next))) }
+    }
+    kept
+}
+
+priv fn snapped(c: Corner) -> [i64; 2] {
+    let scale = PIXEL.to_f64() / c.w
+    [std.f64.round(c.x * scale).to_i64(), std.f64.round(c.y * scale).to_i64()]
+}
+
+priv fn doubled_area(points: Vec<[i64; 2]>) -> i64 {
+    let area = 0i64
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[(i + 1) % points.len()]
+        area = area + a[0] * b[1] - b[0] * a[1]
+    }
+    area
+}
+
+priv fn edge(a: [i64; 2], b: [i64; 2], grid: Grid) -> Edge {
+    let dx = b[0] - a[0]
+    let dy = b[1] - a[1]
+    let is_owner = dy < 0 || (dy == 0 && dx > 0)
+    let out = Edge {
+        across: -dy * PIXEL
+        down: dx * PIXEL
+        start: dx * (HALF_PIXEL - a[1]) - dy * (HALF_PIXEL - a[0]) - (if is_owner { 0 } else { 1 })
+        low: i64.MAX
+        high: i64.MIN
+        offsets: [0; 16]
+    }
+    for i in 0..grid.lanes {
+        let shift = (dx * grid.offsets[i][1] - dy * grid.offsets[i][0]) * SAMPLE_STEP
+        out.offsets[i] = shift
+        out.low = std.num.min<i64>(out.low, shift)
+        out.high = std.num.max<i64>(out.high, shift)
+    }
+    out
+}
+
+priv fn side(points: Vec<[i64; 2]>, i: u64, grid: Grid) -> Edge {
+    edge(points[i % points.len()], points[(i + 1) % points.len()], grid)
+}
+
+priv struct Slopes {
+    across: [f64; 3]
+    down: [f64; 3]
+    start: [f64; 3]
+}
+
+priv fn slopes(a: Corner, b: Corner, c: Corner) -> Slopes {
+    let size = a.x * (b.y * c.w - c.y * b.w) - a.y * (b.x * c.w - c.x * b.w) + a.w * (b.x * c.y - c.x * b.y)
+    Slopes {
+        across: [(b.y * c.w - c.y * b.w) / size, (c.y * a.w - a.y * c.w) / size, (a.y * b.w - b.y * a.w) / size]
+        down: [(c.x * b.w - b.x * c.w) / size, (a.x * c.w - c.x * a.w) / size, (b.x * a.w - a.x * b.w) / size]
+        start: [(b.x * c.y - c.x * b.y) / size, (c.x * a.y - a.x * c.y) / size, (a.x * b.y - b.x * a.y) / size]
+    }
+}
+
+priv fn total(shares: [f64; 3], a: f64, b: f64, c: f64) -> f64 { shares[0] * a + shares[1] * b + shares[2] * c }
+
+priv fn plane(slopes: Slopes, a: f64, b: f64, c: f64) -> Plane {
+    let across = total(slopes.across, a, b, c)
+    let down = total(slopes.down, a, b, c)
+    Plane { start: total(slopes.start, a, b, c) + (across + down) * 0.5, across, down }
+}
+
+priv fn bound(a: Plane, share: f64, q: Plane, limit: f64) -> Plane {
+    let across = a.across * share + q.across * limit
+    let down = a.down * share + q.down * limit
+    Plane { start: a.start * share + q.start * limit + (std.f64.abs(across) + std.f64.abs(down)) * 0.5, across, down }
+}
+
+priv fn cross(a: Corner, b: Corner, c: Corner) -> f64 {
+    (b.x / b.w - a.x / a.w) * (c.y / c.w - a.y / a.w) - (b.y / b.w - a.y / a.w) * (c.x / c.w - a.x / a.w)
+}
+
+priv fn moved_to(c: Corner, point: [i64; 2]) -> Corner {
+    let scale = c.w / PIXEL.to_f64()
+    Corner { x: point[0].to_f64() * scale, y: point[1].to_f64() * scale, w: c.w }
+}
+
+priv fn slopes_of(panel: Panel, size: Size, is_whole: bool) -> Option<Slopes> {
+    let a = on_screen(panel.corners[0], size)
+    let b = on_screen(panel.corners[1], size)
+    let c = on_screen(panel.corners[2], size)
+    if is_whole {
+        let near_a = moved_to(a, snapped(a))
+        let near_b = moved_to(b, snapped(b))
+        let near_c = moved_to(c, snapped(c))
+        let drawn = cross(near_a, near_b, near_c)
+        if std.f64.abs(cross(a, b, c) - drawn) > std.f64.abs(drawn) * 0.1 {
+            return if drawn == 0.0 { .None } else { .Some(slopes(near_a, near_b, near_c)) }
+        }
+    }
+    .Some(slopes(a, b, c))
+}
+
+priv fn face(panel: Panel, size: Size, grid: Grid, keeps_depth: bool) -> Option<Face> {
+    let corners = outline(panel, size)
+    let points: Vec<[i64; 2]> = Vec.from_fn(corners.len(), { i => snapped(corners[i]) })
+    let area = doubled_area(points)
+    if area == 0 { return .None }
+    if area < 0 { points.reverse() }
+    let slopes = slopes_of(panel, size, corners.len() == 4)?
+    let top = points[0][1]
+    let bottom = top
+    for point in points {
+        top = std.num.min<i64>(top, point[1])
+        bottom = std.num.max<i64>(bottom, point[1])
+    }
+    let c = panel.corners
+    let depth = plane(slopes, c[0].z, c[1].z, c[2].z)
+    let lifts: [f32; 16] = [0.0; 16]
+    for i in 0..grid.lanes {
+        lifts[i] = ((depth.across * grid.offsets[i][0].to_f64() + depth.down * grid.offsets[i][1].to_f64()) / SAMPLE_STEP.to_f64()).to_f32()
+    }
+    let left = panel.window.left.to_f64()
+    let above = panel.window.top.to_f64()
+    let q = plane(slopes, 1.0, 1.0, 1.0)
+    let u = plane(slopes, c[0].u - left, c[1].u - left, c[2].u - left)
+    let v = plane(slopes, c[0].v - above, c[1].v - above, c[2].v - above)
+    let drawn = panel.look.drawn
+    let first_u = drawn.left.to_f64() - left
+    let first_v = drawn.top.to_f64() - above
+    .Some(Face {
+        edges: [side(points, 0, grid), side(points, 1, grid), side(points, 2, grid), side(points, 3, grid), side(points, 4, grid)]
+        sides: points.len()
+        top: top >> 8
+        bottom: bottom >> 8
+        depth
+        q
+        u
+        v
+        lifts
+        light: panel.light
+        window: panel.window
+        paint: panel.paint
+        first: 0
+        cover: panel.look.cover
+        is_trimmed: drawn.width < panel.window.width || drawn.height < panel.window.height
+        bounds: [
+            bound(u, 1.0, q, TEXEL_SLACK - first_u),
+            bound(u, -1.0, q, TEXEL_SLACK + first_u + drawn.width.to_f64()),
+            bound(v, 1.0, q, TEXEL_SLACK - first_v),
+            bound(v, -1.0, q, TEXEL_SLACK + first_v + drawn.height.to_f64()),
+        ]
+        keeps_depth
+    })
+}

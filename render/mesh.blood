@@ -10,6 +10,7 @@ pub struct Vertex {
 pub struct Sheet {
     pub corners: [Vertex; 4]
     pub normal: math.Vec3
+    pub is_box_side: bool
 }
 
 @derive(Copy)
@@ -25,13 +26,13 @@ priv const LEFT_SIDE: Side = Side { corners: [[0.0, 1.0, 0.0], [0.0, 1.0, 1.0], 
 priv const RIGHT_SIDE: Side = Side { corners: [[1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, 0.0]], normal: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 } }
 priv const FRONT_SIDE: Side = Side { corners: [[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], normal: math.Vec3 { x: 0.0, y: 0.0, z: -1.0 } }
 
-priv fn textured(corners: [math.Vec3; 4], uv: nmsr.parts.FaceUv, across: f32, down: f32, normal: math.Vec3) -> Sheet {
+priv fn textured(corners: [math.Vec3; 4], uv: nmsr.parts.FaceUv, across: f32, down: f32, normal: math.Vec3, is_box_side: bool) -> Sheet {
     let points: [nmsr.parts.Point; 4] = [uv.top_left, uv.top_right, uv.bottom_left, uv.bottom_right]
     let out: [Vertex; 4] = [Vertex { at: math.Vec3.ZERO, u: 0.0, v: 0.0 }; 4]
     for i in 0..4 {
         out[i] = Vertex { at: corners[i], u: points[i].x.to_f32() / across, v: points[i].y.to_f32() / down }
     }
-    Sheet { corners: out, normal }
+    Sheet { corners: out, normal, is_box_side }
 }
 
 priv fn cube_side(part: nmsr.parts.Part, side: Side, uv: nmsr.parts.FaceUv, across: f32, down: f32) -> Sheet {
@@ -40,7 +41,7 @@ priv fn cube_side(part: nmsr.parts.Part, side: Side, uv: nmsr.parts.FaceUv, acro
         let c = side.corners[i]
         corners[i] = part.transform.transform_point3(math.Vec3.new(c[0], c[1], c[2]))
     }
-    textured(corners, uv, across, down, part.transform.transform_vector3(side.normal).normalize_or_zero())
+    textured(corners, uv, across, down, part.transform.transform_vector3(side.normal).normalize_or_zero(), true)
 }
 
 priv fn moved(sheet: Sheet, by: math.Transform) -> Sheet {
@@ -70,7 +71,7 @@ priv fn add_sheets(mut sheets: Vec<Sheet>, part: nmsr.parts.Part) {
                 part.transform.transform_point3(math.Vec3.new(0.0, 0.0, size.z)),
                 part.transform.transform_point3(math.Vec3.new(size.x, 0.0, size.z)),
             ]
-            sheets.push(textured(corners, uv, across, down, normal))
+            sheets.push(textured(corners, uv, across, down, normal, false))
         }
         .Group(parts) => {
             let inner: Vec<Sheet> = []

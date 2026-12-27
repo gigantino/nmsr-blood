@@ -4,7 +4,24 @@ priv const LONG_SHADOW: str = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAKw
 
 priv const SQUARE_SHADOW: str = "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"
 
-pub fn shadow(is_square: bool) -> image.Image fails { Error } {
-    let text = if is_square { SQUARE_SHADOW } else { LONG_SHADOW }
-    decode(std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [])?
+pub struct Props {
+    wardrobe: nmsr.armor.Wardrobe
+    long_shadow: image.Image
+    square_shadow: image.Image
+}
+
+priv fn shadow_from(text: str) -> image.Image {
+    decode_or_blank(std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [], .Shadow)
+}
+
+pub fn Props.new(armor_folder: str) -> Props {
+    Props {
+        wardrobe: nmsr.armor.Wardrobe.new(armor_folder)
+        long_shadow: shadow_from(LONG_SHADOW)
+        square_shadow: shadow_from(SQUARE_SHADOW)
+    }
+}
+
+priv fn shadow_of(props: Props, is_square: bool) -> image.Image {
+    if is_square { props.square_shadow.clone() } else { props.long_shadow.clone() }
 }

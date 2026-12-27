@@ -36,9 +36,7 @@ priv fn keep_clean(cache: nmsr.players.Cache, every: std.time.Duration, stop: st
     }
 }
 
-priv fn run() needs { std.sys.Host, std.tasks.Tasks, http.Client } fails { nmsr.settings.Error, nmsr.web.ServeError } {
-    let settings = read_settings()?
-    for note in settings.notes { say(note) }
+priv fn serve(settings: nmsr.settings.Settings) needs { std.sys.Host, std.tasks.Tasks, http.Client, nmsr.render.Renderer } fails { nmsr.settings.Error, nmsr.web.ServeError } {
     let written = "${settings.server.address}:${settings.server.port}"
     let address = std.sys.SocketAddr.parse(written) catch { _ => fail nmsr.settings.Error { text: "$written is not an address to listen on" } }
     let cache = nmsr.players.Cache.open(CACHE_FOLDER, settings.caching.clone()) catch {
@@ -50,7 +48,7 @@ priv fn run() needs { std.sys.Host, std.tasks.Tasks, http.Client } fails { nmsr.
         caching: settings.caching.clone()
         samples: settings.samples
         static_files: settings.server.static_files.clone()
-        wardrobe: nmsr.armor.Wardrobe.new("$CACHE_FOLDER/armor")
+        props: nmsr.picture.Props.new("$CACHE_FOLDER/armor")
     }
     let directory = nmsr.players.Directory.new(settings.mojang.clone(), cache.clone())
     let stop = std.sync.WaitFlag.new()
@@ -59,18 +57,36 @@ priv fn run() needs { std.sys.Host, std.tasks.Tasks, http.Client } fails { nmsr.
             scope {
                 let warming = fork { warm_up(settings, wardrobe, stop) }
                 let tidying = fork { keep_clean(cache, settings.caching.cleanup_every, stop) }
+                let drawing = fork { nmsr.render.Renderer.run() }
                 let ending = try { nmsr.web.serve(address)? }
                 stop.notify_all()
                 warming.cancel()
                 tidying.join_ok()
+                nmsr.render.Renderer.close()
+                drawing.join_ok()
                 ending?
             }
         }
     }
 }
 
+priv fn run() needs { std.sys.Host, std.tasks.Tasks, http.Client, nmsr.metal.Calls } fails { nmsr.settings.Error, nmsr.web.ServeError } {
+    let settings = read_settings()?
+    for note in settings.notes { say(note) }
+    if !settings.uses_gpu {
+        say("drawing on the CPU")
+        return provide { nmsr.render.OnCpu } { serve(settings)? }
+    }
+    let gpu = nmsr.metal.Gpu.open(settings.samples) catch { e => {
+        say("drawing on the CPU: ${e.reason}")
+        return provide { nmsr.render.OnCpu } { serve(settings)? }
+    } }
+    say("drawing on the GPU: ${gpu.name}")
+    provide { nmsr.render.OnGpu(move gpu) } { serve(settings)? }
+}
+
 pub fn main() {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), nmsr.metal.Calls } {
         let trouble = try {
             run()?
             return

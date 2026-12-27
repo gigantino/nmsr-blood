@@ -1,0 +1,84 @@
+namespace nmsr.png
+
+priv const LONGEST_CODE: u64 = 14
+
+@derive(Copy)
+priv struct Code {
+    bits: u64
+    length: u64
+}
+
+priv fn depths(order: Vec<u64>, counts: [u32]) -> Vec<u64> {
+    let leaves = order.len()
+    let weights: Vec<u64> = Vec.with_capacity(leaves * 2)
+    for symbol in order { weights.push(counts[symbol].to_u64()) }
+    let parents: Vec<u64> = Vec.filled<u64>(leaves * 2, 0)
+    let leaf = 0u64
+    let joined = leaves
+    while weights.len() < leaves * 2 - 1 {
+        let parent = weights.len()
+        let sum = 0u64
+        for _ in 0..2 {
+            let takes_leaf = joined == parent || (leaf < leaves && weights[leaf] <= weights[joined])
+            let child = if takes_leaf { leaf } else { joined }
+            if takes_leaf { leaf = leaf + 1 } else { joined = joined + 1 }
+            parents[child] = parent
+            sum = sum + weights[child]
+        }
+        weights.push(sum)
+    }
+    let out: Vec<u64> = Vec.filled<u64>(leaves * 2, 0)
+    let node = leaves * 2 - 2
+    while node > 0 {
+        node = node - 1
+        out[node] = out[parents[node]] + 1
+    }
+    out.truncate(leaves)
+    out
+}
+
+priv fn code_lengths(counts: [u32], limit: u64) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for symbol in 0..counts.len() { if counts[symbol] > 0 { order.push(symbol) } }
+    order.sort_by { a, b => counts[a].cmp(counts[b]) }
+    let per_length: [u64; 16] = [0; 16]
+    for depth in depths(order, counts) {
+        let length = std.num.clamp<u64>(depth, 1, limit)
+        per_length[length] = per_length[length] + 1
+    }
+    let used = 0u64
+    for length in 1..limit + 1 { used = used + (per_length[length] << (limit - length)) }
+    while used > 1u64 << limit {
+        let shorter = limit - 1
+        while per_length[shorter] == 0 { shorter = shorter - 1 }
+        per_length[shorter] = per_length[shorter] - 1
+        per_length[shorter + 1] = per_length[shorter + 1] + 2
+        per_length[limit] = per_length[limit] - 1
+        used = used - 1
+    }
+    let out: Vec<u64> = Vec.filled<u64>(counts.len(), 0)
+    let rest = order.len()
+    for length in 1..limit + 1 {
+        for _ in 0..per_length[length] {
+            rest = rest - 1
+            out[order[rest]] = length
+        }
+    }
+    out
+}
+
+priv fn codes_from(lengths: Vec<u64>) -> Vec<Code> {
+    let next: [u64; 17] = [0; 17]
+    for length in lengths { if length > 0 { next[length + 1] = next[length + 1] + 1 } }
+    for length in 2u64..17 { next[length] = (next[length - 1] + next[length]) << 1 }
+    let out: Vec<Code> = Vec.with_capacity(lengths.len())
+    for length in lengths {
+        if length == 0 {
+            out.push(Code { bits: 0, length: 0 })
+            continue
+        }
+        out.push(Code { bits: std.u64.reverse_bits(next[length]) >> (64 - length), length })
+        next[length] = next[length] + 1
+    }
+    out
+}

@@ -1,0 +1,293 @@
+namespace nmsr.render
+
+priv const LANES: u64 = 4
+priv const AT_ONCE: u64 = 4
+priv const OPAQUE: u32 = 0xFF000000
+priv const FAINTEST: u32 = 0x01000000
+priv const NO_COLOR: simd<u32, 4> = std.simd.u32x4.splat(0)
+priv const NO_DEPTH: simd<f32, 4> = std.simd.f32x4.splat(0.0)
+priv const COUNT_UP: simd<u32, 4> = std.simd.u32x4.from_array([0, 1, 2, 3])
+
+priv struct Row {
+    groups: u64
+    colors: Vec<[simd<u32, 4>; 4]>
+    depths: Vec<[simd<f32, 4>; 4]>
+    first: u64
+    end: u64
+}
+
+priv fn new_row(width: u64, lanes: u64) -> Row {
+    let groups = lanes / LANES
+    let count = (width + AT_ONCE - 1) / AT_ONCE * groups
+    Row { groups, colors: Vec.filled<[simd<u32, 4>; 4]>(count, [NO_COLOR; 4]), depths: Vec.filled<[simd<f32, 4>; 4]>(count, [NO_DEPTH; 4]), first: u64.MAX, end: 0 }
+}
+
+@derive(Copy)
+priv struct Reach {
+    first: i64
+    last: i64
+}
+
+priv const FARTHEST: f64 = 1000000000.0
+priv const NOTHING: Reach = Reach { first: 0, last: -1 }
+
+@inline(always)
+@overflow(wrap)
+priv fn narrow(reach: Reach, value: i64, step: i64) -> Reach {
+    if step > 0 {
+        if value + step * reach.first >= 0 { return reach }
+        return Reach { first: (step - 1 - value) / step, last: reach.last }
+    }
+    if value + step * reach.last >= 0 { return reach }
+    if step == 0 || value < 0 { return NOTHING }
+    Reach { first: reach.first, last: value / -step }
+}
+
+@inline(always)
+priv fn trim(reach: Reach, value: f64, step: f64) -> Reach {
+    if step == 0.0 { return if value < 0.0 { NOTHING } else { reach } }
+    let crossing = std.f64.clamp(-value / step, -1.0, FARTHEST).to_i64()
+    if step > 0.0 { Reach { first: std.num.max<i64>(reach.first, crossing), last: reach.last } } else { Reach { first: reach.first, last: std.num.min<i64>(reach.last, crossing) } }
+}
+
+@inline(always)
+priv fn within(v: simd<f32, 4>, most: f32) -> simd<f32, 4> {
+    least(std.simd.f32x4.select(v > NO_DEPTH, v, NO_DEPTH), std.simd.f32x4.splat(most))
+}
+
+@derive(Copy)
+priv struct Line {
+    start: simd<f32, 4>
+    step: simd<f32, 4>
+}
+
+@inline(always)
+priv fn line(plane: Plane, x: f64, y: f64) -> Line {
+    Line { start: std.simd.f32x4.splat(value_at(plane, x, y).to_f32()), step: std.simd.f32x4.splat(plane.across.to_f32()) }
+}
+
+@inline(always)
+priv fn follow(line: Line, steps: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.fma(steps, line.step, line.start) }
+
+@overflow(wrap)
+priv fn draw_span(mut colors: [[simd<u32, 4>; 4]], mut depths: [[simd<f32, 4>; 4]], face: Face, texels: [u32], first: u64, end: u64, y: f64) {
+    let from = std.simd.u32x4.splat(first.to_u32())
+    let to = std.simd.u32x4.splat(end.to_u32())
+    let depths_along = line(face.depth, first.to_f64(), y)
+    let q = line(face.q, first.to_f64(), y)
+    let u = line(face.u, first.to_f64(), y)
+    let v = line(face.v, first.to_f64(), y)
+    let most_u = std.simd.f32x4.splat(face.window.width.to_f32() - 0.5)
+    let most_v = std.simd.f32x4.splat(face.window.height.to_f32() - 0.5)
+    let lifts = std.simd.f32x4.load_slice(face.lifts, 0)
+    let start = std.simd.u32x4.splat(face.first.to_u32())
+    let width = std.simd.u32x4.splat(face.window.width)
+    for block in first / AT_ONCE..(end + AT_ONCE - 1) / AT_ONCE {
+        let pixels = std.simd.u32x4.splat((block * AT_ONCE).to_u32()) + COUNT_UP
+        let steps = floats(pixels) - floats(from)
+        let depth = std.simd.f32x4.select((pixels >= from) & (pixels < to), follow(depths_along, steps), std.simd.f32x4.splat(-1.0))
+        let far = depths[block]
+        let near: [simd<f32, 4>; 4] = [lifts; 4]
+        for i in 0..AT_ONCE { near[i] = std.simd.f32x4.splat(std.simd.f32x4.lane(depth, i)) + lifts }
+        if std.simd.boolx4.bitmask((near[0] >= far[0]) | (near[1] >= far[1]) | (near[2] >= far[2]) | (near[3] >= far[3])) == 0 { continue }
+        let w = std.simd.f32x4.splat(1.0) / follow(q, steps)
+        let across = whole(least(follow(u, steps) * w, most_u))
+        let down = whole(least(follow(v, steps) * w, most_v))
+        let at = std.simd.u32x4.to_array(down * width + across + start)
+        let color = std.simd.u32x4.from_array([texels[at[0].to_u64()], texels[at[1].to_u64()], texels[at[2].to_u64()], texels[at[3].to_u64()]])
+        if std.simd.boolx4.bitmask(color != NO_COLOR) == 0 { continue }
+        let under = colors[block]
+        for i in 0..AT_ONCE {
+            let over = std.simd.u32x4.splat(std.simd.u32x4.lane(color, i))
+            let shows = (near[i] >= far[i]) & (over != NO_COLOR)
+            depths[block][i] = std.simd.f32x4.select(shows, near[i], far[i])
+            colors[block][i] = std.simd.u32x4.select(shows, over, under[i])
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn draw_shadow(mut colors: [[simd<u32, 4>; 4]], face: Face, shade: [f32], first: u64, end: u64, y: f64) {
+    let half = std.simd.f32x4.splat(0.5)
+    let row = face.window.width.to_u64()
+    let q = line(face.q, first.to_f64(), y)
+    let u = line(face.u, first.to_f64(), y)
+    let v = line(face.v, first.to_f64(), y)
+    let most_u = face.window.width.to_f32() - 1.001
+    let most_v = face.window.height.to_f32() - 1.001
+    let width = std.simd.u32x4.splat(face.window.width)
+    for block in first / AT_ONCE..(end + AT_ONCE - 1) / AT_ONCE {
+        let steps = floats(std.simd.u32x4.splat((block * AT_ONCE).to_u32()) + COUNT_UP) - std.simd.f32x4.splat(first.to_f32())
+        let w = std.simd.f32x4.splat(1.0) / follow(q, steps)
+        let at_u = within(follow(u, steps) * w - half, most_u)
+        let at_v = within(follow(v, steps) * w - half, most_v)
+        let at = std.simd.u32x4.to_array(whole(at_v) * width + whole(at_u))
+        let across = std.simd.f32x4.to_array(at_u - floats(whole(at_u)))
+        let down = std.simd.f32x4.to_array(at_v - floats(whole(at_v)))
+        for i in 0..AT_ONCE {
+            if block * AT_ONCE + i < first || block * AT_ONCE + i >= end { continue }
+            let upper = std.simd.f32x4.load_slice(shade, at[i].to_u64())
+            let lower = std.simd.f32x4.load_slice(shade, at[i].to_u64() + row)
+            let both = upper + (lower - upper) * std.simd.f32x4.splat(down[i])
+            let left = std.simd.f32x4.lane(both, 0)
+            let alpha = left + (std.simd.f32x4.lane(both, 1) - left) * across[i]
+            colors[block][i] = std.simd.u32x4.splat((alpha + 0.5).to_u32() << 24)
+        }
+    }
+}
+
+@inline(always)
+priv fn smooth(paint: Paint, u: f64, v: f64) -> simd<f32, 4> {
+    let x = std.f64.clamp(u - 0.5, 0.0, (paint.w - 1).to_f64())
+    let y = std.f64.clamp(v - 0.5, 0.0, (paint.h - 1).to_f64())
+    let left = x.to_u32()
+    let top = y.to_u32()
+    let right = std.num.min<u32>(left + 1, paint.w - 1)
+    let bottom = std.num.min<u32>(top + 1, paint.h - 1)
+    let across = std.simd.f32x4.splat((x - left.to_f64()).to_f32())
+    let down = std.simd.f32x4.splat((y - top.to_f64()).to_f32())
+    let a = channels(paint.texels[(top * paint.w + left).to_u64()])
+    let b = channels(paint.texels[(top * paint.w + right).to_u64()])
+    let c = channels(paint.texels[(bottom * paint.w + left).to_u64()])
+    let d = channels(paint.texels[(bottom * paint.w + right).to_u64()])
+    let upper = a + (b - a) * across
+    upper + (c + (d - c) * across - upper) * down
+}
+
+@inline(always)
+priv fn color_at(face: Face, paint: Paint, texels: [u32], x: f64, y: f64) -> u32 {
+    let w = 1.0 / value_at(face.q, x, y)
+    let u = value_at(face.u, x, y) * w
+    let v = value_at(face.v, x, y) * w
+    if paint.is_smooth { return lit(smooth(paint, u, v), face.light) }
+    let across = std.num.min<u32>(u.to_u32(), face.window.width - 1)
+    let down = std.num.min<u32>(v.to_u32(), face.window.height - 1)
+    texels[face.first + (down * face.window.width + across).to_u64()]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn draw_pixel(mut colors: [[simd<u32, 4>; 4]], mut depths: [[simd<f32, 4>; 4]], face: Face, paint: Paint, texels: [u32], x: u64, y: f64, mask: u32, middle: [f64; 2], groups: u64) {
+    let depth = std.simd.f32x4.splat(value_at(face.depth, x.to_f64(), y).to_f32())
+    let shown = 0u32
+    for g in 0..groups {
+        let at = x * groups + g
+        let nearest = depth + std.simd.f32x4.load_slice(face.lifts, g * LANES) >= depths[at / 4][at % 4]
+        shown = shown | std.simd.boolx4.bitmask(nearest) << (g * LANES).to_u32()
+    }
+    shown = shown & mask
+    if shown == 0 { return }
+    let color = color_at(face, paint, texels, x.to_f64() + middle[0], y + middle[1])
+    if color < FAINTEST { return }
+    for g in 0..groups {
+        let at = x * groups + g
+        let shows = (std.simd.u32x4.splat(shown >> (g * LANES).to_u32()) & std.simd.u32x4.from_array([1, 2, 4, 8])) != NO_COLOR
+        let under = colors[at / 4][at % 4]
+        let over = if color >= OPAQUE { std.simd.u32x4.splat(color) } else { blend(color, under) }
+        colors[at / 4][at % 4] = std.simd.u32x4.select(shows, over, under)
+        if face.keeps_depth { depths[at / 4][at % 4] = std.simd.f32x4.select(shows, depth + std.simd.f32x4.load_slice(face.lifts, g * LANES), depths[at / 4][at % 4]) }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn covered_samples(face: Face, values: [i64; 5], x: i64, lanes: u64) -> u32 {
+    let outside: [i64; 16] = [0; 16]
+    for e in 0..face.sides {
+        let value = values[e] + face.edges[e].across * x
+        for i in 0..lanes { outside[i] = outside[i] | value + face.edges[e].offsets[i] }
+    }
+    let mask = 0u32
+    for i in 0..lanes { if outside[i] >= 0 { mask = mask | 1u32 << i.to_u32() } }
+    mask
+}
+
+@overflow(wrap)
+priv fn draw_edge(mut row: Row, face: Face, paint: Paint, texels: [u32], values: [i64; 5], x: i64, y: f64, grid: Grid) {
+    if row.groups == 1 {
+        let mask = covered_samples(face, values, x, LANES)
+        if mask != 0 { draw_pixel(mut row.colors, mut row.depths, face, paint, texels, x.to_u64(), y, mask, grid.middles[mask.to_u64()], 1) }
+        return
+    }
+    let mask = covered_samples(face, values, x, row.groups * LANES)
+    if mask != 0 { draw_pixel(mut row.colors, mut row.depths, face, paint, texels, x.to_u64(), y, mask, middle_of(mask, grid.offsets), row.groups) }
+}
+
+@overflow(wrap)
+priv fn draw_face(mut row: Row, face: Face, paint: Paint, texels: [u32], shade: [f32], y: i64, width: i64, grid: Grid) {
+    let at_y = y.to_f64()
+    let values: [i64; 5] = [0; 5]
+    let touched = Reach { first: 0, last: width - 1 }
+    for e in 0..face.sides {
+        values[e] = face.edges[e].start + face.edges[e].down * y
+        touched = narrow(touched, values[e] + face.edges[e].high, face.edges[e].across)
+    }
+    if face.is_trimmed { for bound in face.bounds { touched = trim(touched, value_at(bound, 0.0, at_y), bound.across) } }
+    if touched.first > touched.last { return }
+    let covered = touched
+    for e in 0..face.sides { covered = narrow(covered, values[e] + face.edges[e].low, face.edges[e].across) }
+    if covered.first > covered.last { covered = Reach { first: touched.last + 1, last: touched.last } }
+    row.first = std.num.min<u64>(row.first, touched.first.to_u64())
+    row.end = std.num.max<u64>(row.end, touched.last.to_u64() + 1)
+    let first = covered.first.to_u64()
+    let end = (covered.last + 1).to_u64()
+    for x in touched.first..covered.first { draw_edge(mut row, face, paint, texels, values, x, at_y, grid) }
+    if row.groups == 1 && paint.is_smooth {
+        draw_shadow(mut row.colors, face, shade, first, end, at_y)
+    } else if row.groups == 1 && face.cover != Cover.Glass {
+        draw_span(mut row.colors, mut row.depths, face, texels, first, end, at_y)
+    } else {
+        for x in first..end { draw_pixel(mut row.colors, mut row.depths, face, paint, texels, x, at_y, u32.MAX, [0.0, 0.0], row.groups) }
+    }
+    for x in covered.last + 1..touched.last + 1 { draw_edge(mut row, face, paint, texels, values, x, at_y, grid) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn average(colors: [[simd<u32, 4>; 4]], pixel: u64, groups: u64) -> u32 {
+    let sums = NO_COLOR
+    for at in pixel * groups..(pixel + 1) * groups {
+        for i in 0..LANES {
+            let color = std.simd.u32x4.splat(std.simd.u32x4.lane(colors[at / 4][at % 4], i))
+            sums = sums + (color >> std.simd.u32x4.from_array([0, 8, 16, 24]) & std.simd.u32x4.splat(255))
+        }
+    }
+    let count = (groups * LANES).to_u32()
+    let result = sums + std.simd.u32x4.splat(count / 2) >> std.simd.u32x4.splat(std.u32.trailing_zeros(count))
+    let alpha = std.simd.u32x4.lane(result, 3)
+    if alpha == 0 { return 0 }
+    if alpha == 255 { return joined(result) }
+    let share = alpha.to_f32() / 255.0
+    joined(whole(floats(result) / std.simd.f32x4.from_array([share, share, share, 1.0])))
+}
+
+@inline(always)
+priv fn is_plain(block: [simd<u32, 4>; 4], firsts: simd<u32, 4>) -> bool {
+    let uneven = NO_COLOR
+    for i in 0..AT_ONCE { uneven = uneven | (block[i] ^ std.simd.u32x4.splat(std.simd.u32x4.lane(firsts, i))) }
+    let needs_no_division = (firsts >= std.simd.u32x4.splat(OPAQUE)) | ((firsts & std.simd.u32x4.splat(~OPAQUE)) == NO_COLOR)
+    std.simd.boolx4.bitmask((uneven == NO_COLOR) & needs_no_division) == 15
+}
+
+@overflow(wrap)
+priv fn finish_row(mut row: Row, mut out: [u8]) {
+    for b in mut out { b = 0 }
+    if row.first >= row.end { return }
+    for four in row.first / AT_ONCE..(row.end + AT_ONCE - 1) / AT_ONCE {
+        if row.groups == 1 {
+            let block = row.colors[four]
+            let firsts = std.simd.u32x4.from_array([std.simd.u32x4.lane(block[0], 0), std.simd.u32x4.lane(block[1], 0), std.simd.u32x4.lane(block[2], 0), std.simd.u32x4.lane(block[3], 0)])
+            if is_plain(block, firsts) {
+                std.simd.u32x4.store(firsts, mut out, four * 16)
+                continue
+            }
+        }
+        for x in four * AT_ONCE..(four + 1) * AT_ONCE { std.bytes.store_u32_le_slice(mut out, x * 4, average(row.colors, x, row.groups)) }
+    }
+    for at in row.first / AT_ONCE * row.groups..(row.end + AT_ONCE - 1) / AT_ONCE * row.groups {
+        row.colors[at] = [NO_COLOR; 4]
+        row.depths[at] = [NO_DEPTH; 4]
+    }
+    row.first = u64.MAX
+    row.end = 0
+}

@@ -1,0 +1,29 @@
+namespace nmsr.png
+
+@overflow(wrap)
+priv fn noise(x: u32, y: u32) -> u32 {
+    let mixed = (x + y * 7919) * 0x9E37_79B1
+    (mixed ^ mixed >> 15) * 0x85EB_CA77
+}
+
+priv fn comes_back(w: u32, h: u32, color: (u32, u32) -> u32) -> bool fails { image.Error } {
+    let img = nmsr.skin.blank(w, h)
+    let writer = Writer.new(w, h)
+    let stride = w.to_u64() * 4
+    for y in 0..h {
+        for x in 0..w { nmsr.skin.put(mut img, x, y, color(x, y)) }
+        writer.add_row(img.pixels.view_range(y.to_u64() * stride, (y.to_u64() + 1) * stride))
+    }
+    let back = image.decode(writer.finish(), image.Caps.default())?
+    (back.w, back.h) == (w, h) && back.pixels == img.pixels
+}
+
+test "every picture comes back as it went in" {
+    assert comes_back(300, 40, { _, _ => 0 })?
+    assert comes_back(1, 1, { _, _ => 0x80FF0000 })?
+    assert comes_back(97, 61, { x, y => noise(x, y) })?
+    assert comes_back(130, 50, { x, y => noise(x / 7, y / 3) })?
+    assert comes_back(64, 64, { x, y => noise(x % 9, y % 5) })?
+    assert comes_back(1000, 30, { x, y => if x / 300 == y / 10 { 0xFFFFFFFF } else { 0 } })?
+    assert comes_back(9000, 3, { x, _ => noise(x, 0) })?
+}

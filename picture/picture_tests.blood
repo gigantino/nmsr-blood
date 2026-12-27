@@ -19,9 +19,9 @@ priv fn asked(mode: str, query: str) -> nmsr.request.Request fails { nmsr.reques
 }
 
 test "a face without its hat layer is a square in the middle" {
-    provide { std.sys.MemFs(), std.sys.Clock.Test, http.Client.Stub(.empty()) } {
+    provide { std.sys.MemFs(), std.sys.Clock.Test, http.Client.Stub(.empty()), nmsr.render.OnCpu } {
         let r = asked("face", "noshading&nolayers")?
-        let img = decode(draw_model(r, player(painted(64, 64)?, .None), nmsr.armor.Wardrobe.new("armor"), 4)?)?
+        let img = decode(draw_model(r, player(painted(64, 64)?, .None), Props.new("armor"), 4)?)?
         assert (img.w, img.h) == (512, 512)
         for (at, alpha) in [(27u32, 0u32), (28, 128), (29, 255), (482, 255), (483, 128), (484, 0)] {
             assert (nmsr.skin.argb_at(img, at, 256) ?? 0) >> 24 == alpha

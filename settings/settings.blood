@@ -51,6 +51,7 @@ pub struct Settings {
     pub caching: Caching
     pub mojang: Mojang
     pub samples: u32
+    pub uses_gpu: bool
     pub limits: nmsr.request.Limits
     pub notes: Vec<str>
 }
@@ -231,12 +232,14 @@ pub fn read(config: str) -> Settings needs { std.sys.Env } fails { Error } {
     if !list(mojang, "outgoing_addresses")?.is_empty() {
         notes.push("[mojank] outgoing_addresses is ignored: requests leave from the default address")
     }
-    let samples = read_samples(section(doc, "rendering"), mut notes)?
+    let rendering = section(doc, "rendering")
+    let samples = read_samples(rendering, mut notes)?
     Settings {
         server: read_server(section(doc, "server"))?
         caching: read_caching(section(doc, "caching"))?
         mojang: read_mojang(mojang)?
         samples
+        uses_gpu: flag(rendering, "use_gpu")? ?? true
         limits: read_limits(section(doc, "features"))?
         notes
     }

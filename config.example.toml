@@ -29,6 +29,7 @@ contact_info = ""
 
 [rendering]
 sample_count = 4
+use_gpu = true
 
 [features]
 disabled_modes = []

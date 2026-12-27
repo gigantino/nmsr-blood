@@ -1,7 +1,5 @@
 namespace nmsr.render
 
-priv const BAND_ROWS: u64 = 16
-
 @derive(Copy)
 pub enum Error {
     MissingTexture { texture: nmsr.parts.Texture }
@@ -20,57 +18,33 @@ pub struct Scene {
     pub samples: u32
 }
 
-priv struct Pass {
-    paint: Paint
-    triangles: Vec<Triangle>
-    keeps_depth: bool
-}
-
-priv fn passes(scene: Scene) -> Vec<Pass> fails { Error } {
-    let order: Vec<u64> = Vec.from_fn(scene.parts.len(), { i => i })
-    order.sort_by { a, b => scene.parts[a].texture.cmp(scene.parts[b].texture) }
-    let matrix = scene.camera.matrix()
-    let out: Vec<Pass> = []
-    let current: Option<nmsr.parts.Texture> = .None
-    for i in order {
-        let texture = scene.parts[i].texture
-        if current != .Some(texture) {
-            let img = scene.textures.get_view(texture) ?? fail Error.MissingTexture { texture }
-            let is_shadow = texture is .Shadow
-            out.push(Pass { paint: paint_from(img, is_shadow), triangles: [], keeps_depth: !is_shadow })
-            current = .Some(texture)
-        }
-        let sun = if texture.is_emissive() { FLAT_LIGHT } else { scene.sun }
-        let last = out.len() - 1
-        for sheet in sheets_of(scene.parts[i]) {
-            add_triangles(mut out[last].triangles, sheet, matrix, scene.camera.size, sun.light_on(sheet.normal), scene.samples)
-        }
+pub fn draw_rows(scene: Scene, take: [u8] -> ()) fails { Error } {
+    let ready = layout(scene)?
+    let view = scene.camera.size
+    let grid = grid_for(scene.samples)
+    let faces: Vec<Face> = Vec.with_capacity(ready.panels.len())
+    let texels: Vec<u32> = []
+    let shade: Vec<f32> = []
+    for i in 0..ready.panels.len() {
+        let .Some(found) = face(ready.panels[i], view, grid, i >= ready.glass_panels) else { continue }
+        let paint = ready.paints[found.paint]
+        found.first = texels.len()
+        if paint.is_smooth { shade = shade_of(paint) } else { add_lit(mut texels, paint, found.window, found.light) }
+        faces.push(found)
     }
-    out
-}
-
-pub fn draw(scene: Scene) -> image.Image fails { Error } {
-    let layers = passes(scene)?
-    let width = std.num.min<u32>(scene.size.width, scene.camera.size.width).to_u64()
-    let height = std.num.min<u32>(scene.size.height, scene.camera.size.height).to_u64()
+    let width = std.num.min<u32>(scene.size.width, view.width).to_u64()
+    let height = std.num.min<u32>(scene.size.height, view.height).to_i64()
+    let row = new_row(width, grid.lanes)
     let stride = scene.size.width.to_u64() * 4
-    let img = nmsr.skin.blank(scene.size.width, scene.size.height)
-    let band = new_band(width, BAND_ROWS, scene.samples.to_u64())
-    let top = 0u64
-    while top < height {
-        wipe(mut band)
-        for layer in layers {
-            for t in layer.triangles {
-                if t.top < (top + BAND_ROWS).to_i64() && t.bottom >= top.to_i64() {
-                    fill(mut band, top.to_i64(), t, layer.paint, layer.keeps_depth)
-                }
+    let out: Vec<u8> = Vec.filled<u8>(stride + 16, 0)
+    for y in 0..scene.size.height.to_i64() {
+        if y < height {
+            for i in 0..faces.len() {
+                if faces[i].top > y || faces[i].bottom < y { continue }
+                draw_face(mut row, faces[i], ready.paints[faces[i].paint], texels, shade, y, width.to_i64(), grid)
             }
         }
-        for row in 0..std.num.min<u64>(BAND_ROWS, height - top) {
-            let start = (top + row) * stride
-            resolve(band, row, mut img.pixels.slice_mut(start, start + width * 4))
-        }
-        top = top + BAND_ROWS
+        finish_row(mut row, mut out)
+        take(out.view_range(0, stride))
     }
-    img
 }

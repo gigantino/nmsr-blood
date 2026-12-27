@@ -1,0 +1,111 @@
+namespace nmsr.render
+
+priv const LAYER_STEP: f64 = 0.000004
+priv const TEXEL_SLACK: f64 = 0.001
+priv const BOX_SIDES: u64 = 6
+
+@derive(Copy)
+priv struct Point {
+    x: f64
+    y: f64
+    z: f64
+    w: f64
+    u: f64
+    v: f64
+}
+
+priv struct Panel {
+    corners: [Point; 4]
+    light: f32
+    paint: u64
+    window: Window
+    look: Look
+}
+
+priv struct Layout {
+    paints: Vec<Paint>
+    panels: Vec<Panel>
+    glass_panels: u64
+}
+
+priv fn along(x: f32, y: f32, z: f32, shift: f32, at: math.Vec3) -> f64 {
+    x.to_f64() * at.x.to_f64() + y.to_f64() * at.y.to_f64() + z.to_f64() * at.z.to_f64() + shift.to_f64()
+}
+
+priv fn place(m: math.Mat4, vertex: Vertex, paint: Paint, nearer: f64) -> Point {
+    let w = along(m.x_axis.w, m.y_axis.w, m.z_axis.w, m.w_axis.w, vertex.at)
+    Point {
+        x: along(m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x, vertex.at)
+        y: along(m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y, vertex.at)
+        z: (w - along(m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z, vertex.at)) * nearer
+        w
+        u: vertex.u.to_f64() * paint.w.to_f64()
+        v: vertex.v.to_f64() * paint.h.to_f64()
+    }
+}
+
+priv fn texels_between(a: f64, b: f64, c: f64, d: f64, size: u32) -> (u32, u32) {
+    let low = std.f64.min(std.f64.min(a, b), std.f64.min(c, d)) + TEXEL_SLACK
+    let high = std.f64.max(std.f64.max(a, b), std.f64.max(c, d)) - TEXEL_SLACK
+    let first = std.num.min<u32>(low.to_u32_sat(), size - 1)
+    (first, std.num.clamp<u32>(high.to_u32_sat(), first, size - 1) - first + 1)
+}
+
+priv fn panel(sheet: Sheet, matrix: math.Mat4, paints: Vec<Paint>, light: f32, nearer: f64) -> Panel {
+    let last = paints.len() - 1
+    let c: [Point; 4] = [place(matrix, sheet.corners[0], paints[last], nearer); 4]
+    for i in 1..4 { c[i] = place(matrix, sheet.corners[i], paints[last], nearer) }
+    let (left, width) = texels_between(c[0].u, c[1].u, c[2].u, c[3].u, paints[last].w)
+    let (top, height) = texels_between(c[0].v, c[1].v, c[2].v, c[3].v, paints[last].h)
+    let window = Window { left, top, width, height }
+    Panel { corners: c, light, paint: last, window, look: look_of(paints[last], window) }
+}
+
+priv fn turn(panel: Panel) -> f64 {
+    let a = panel.corners[0]
+    let b = panel.corners[1]
+    let c = panel.corners[2]
+    a.x * (b.y * c.w - c.y * b.w) - a.y * (b.x * c.w - c.x * b.w) + a.w * (b.x * c.y - c.x * b.y)
+}
+
+priv fn box_turn(back: Sheet, front: Sheet) -> f64 {
+    let across = back.corners[1].at.sub(back.corners[0].at)
+    let down = back.corners[2].at.sub(back.corners[0].at)
+    across.cross(down).dot(back.corners[0].at.sub(front.corners[1].at)).to_f64()
+}
+
+priv fn hides_its_back(sides: Vec<Panel>) -> bool {
+    sides.all({ side => side.look.cover == Cover.Solid && side.corners.all({ corner => corner.w >= corner.z }) })
+}
+
+priv fn layout(scene: Scene) -> Layout fails { Error } {
+    let order: Vec<u64> = Vec.from_fn(scene.parts.len(), { i => i })
+    order.sort_by { a, b => scene.parts[a].texture.cmp(scene.parts[b].texture) }
+    let matrix = scene.camera.matrix()
+    let out = Layout { paints: [], panels: [], glass_panels: 0 }
+    let current: Option<nmsr.parts.Texture> = .None
+    let nearer = 1.0f64
+    for i in order {
+        let texture = scene.parts[i].texture
+        if current != .Some(texture) {
+            let img = scene.textures.get_view(texture) ?? fail Error.MissingTexture { texture }
+            out.paints.push(paint_from(img, texture is .Shadow))
+            current = .Some(texture)
+        }
+        let sun = if texture.is_emissive() { FLAT_LIGHT } else { scene.sun }
+        let sheets = sheets_of(scene.parts[i])
+        let first = 0u64
+        while first < sheets.len() {
+            let count = if sheets[first].is_box_side { BOX_SIDES } else { 1 }
+            let sides: Vec<Panel> = Vec.from_fn(count, { n => panel(sheets[first + n], matrix, out.paints, sun.light_on(sheets[first + n].normal), nearer) })
+            let visible = if count == BOX_SIDES && hides_its_back(sides) { box_turn(sheets[first], sheets[first + BOX_SIDES - 1]) } else { 0.0 }
+            for side in move sides {
+                if side.look.cover != Cover.Clear && turn(side) * visible >= 0.0 { out.panels.push(side) }
+            }
+            first = first + count
+        }
+        if texture is .Shadow { out.glass_panels = out.panels.len() }
+        nearer = nearer + LAYER_STEP
+    }
+    out
+}

@@ -1,67 +1,81 @@
 namespace nmsr.render
 
-@derive(Copy)
-priv struct Color {
-    r: f32
-    g: f32
-    b: f32
-    a: f32
-}
-
 priv struct Paint {
     w: u32
     h: u32
-    texels: Vec<Color>
+    texels: Vec<u32>
     is_smooth: bool
 }
 
+@inline(always)
+priv fn premultiplied(texel: u32) -> u32 {
+    let alpha = texel >> 24
+    if alpha == 255 { return texel }
+    if alpha == 0 { return 0 }
+    (texel & 255) * alpha / 255 | (texel >> 8 & 255) * alpha / 255 << 8 | (texel >> 16 & 255) * alpha / 255 << 16 | alpha << 24
+}
+
 priv fn paint_from(img: image.Image, is_smooth: bool) -> Paint {
-    let count = img.w.to_u64() * img.h.to_u64()
-    let texels: Vec<Color> = Vec.with_capacity(count)
     let bytes = img.pixels.view_of()
-    for i in 0..count {
-        let alpha = bytes[i * 4 + 3].to_f32()
-        let share = alpha / 255.0
-        texels.push(Color {
-            r: (bytes[i * 4].to_f32() * share).to_u8().to_f32()
-            g: (bytes[i * 4 + 1].to_f32() * share).to_u8().to_f32()
-            b: (bytes[i * 4 + 2].to_f32() * share).to_u8().to_f32()
-            a: alpha
-        })
-    }
+    let texels: Vec<u32> = Vec.from_fn(img.w.to_u64() * img.h.to_u64(), { i => premultiplied(std.bytes.load_u32_le(bytes, i * 4)) })
     Paint { w: img.w, h: img.h, texels, is_smooth }
 }
 
-priv fn texel_at(position: f64, count: u32) -> u32 {
-    std.num.min<u32>(position.to_u32(), count - 1)
+@derive(Copy)
+priv struct Window {
+    left: u32
+    top: u32
+    width: u32
+    height: u32
 }
 
-priv fn nearest(paint: Paint, u: f64, v: f64) -> u64 {
-    let x = texel_at(u * paint.w.to_f64(), paint.w)
-    let y = texel_at(v * paint.h.to_f64(), paint.h)
-    y.to_u64() * paint.w.to_u64() + x.to_u64()
+@derive(Copy, Eq)
+priv enum Cover { Clear, Solid, Holes, Glass }
+
+@derive(Copy)
+priv struct Look {
+    cover: Cover
+    drawn: Window
 }
 
-priv fn mix(from: Color, to: Color, share: f32) -> Color {
-    Color {
-        r: from.r + (to.r - from.r) * share
-        g: from.g + (to.g - from.g) * share
-        b: from.b + (to.b - from.b) * share
-        a: from.a + (to.a - from.a) * share
+priv fn look_of(paint: Paint, window: Window) -> Look {
+    let right = window.left + window.width
+    let bottom = window.top + window.height
+    let clear = 0u32
+    let solid = 0u32
+    let first_x = right
+    let last_x = window.left
+    let first_y = bottom
+    let last_y = window.top
+    for y in window.top..bottom {
+        for x in window.left..right {
+            let alpha = paint.texels[(y * paint.w + x).to_u64()] >> 24
+            if alpha == 0 {
+                clear = clear + 1
+                continue
+            }
+            if alpha == 255 { solid = solid + 1 }
+            first_x = std.num.min<u32>(first_x, x)
+            last_x = std.num.max<u32>(last_x, x)
+            first_y = std.num.min<u32>(first_y, y)
+            last_y = y
+        }
+    }
+    let all = window.width * window.height
+    if clear == all { return Look { cover: .Clear, drawn: window } }
+    Look {
+        cover: if paint.is_smooth || clear + solid < all { .Glass } else if solid == all { .Solid } else { .Holes }
+        drawn: Window { left: first_x, top: first_y, width: last_x + 1 - first_x, height: last_y + 1 - first_y }
     }
 }
 
-priv fn smooth(paint: Paint, u: f64, v: f64) -> Color {
-    let x = std.f64.clamp(u * paint.w.to_f64() - 0.5, 0.0, (paint.w - 1).to_f64())
-    let y = std.f64.clamp(v * paint.h.to_f64() - 0.5, 0.0, (paint.h - 1).to_f64())
-    let left = x.to_u64()
-    let top = y.to_u64()
-    let right = std.num.min<u64>(left + 1, (paint.w - 1).to_u64())
-    let bottom = std.num.min<u64>(top + 1, (paint.h - 1).to_u64())
-    let row = paint.w.to_u64()
-    let dx = (x - left.to_f64()).to_f32()
-    let dy = (y - top.to_f64()).to_f32()
-    let upper = mix(paint.texels[top * row + left], paint.texels[top * row + right], dx)
-    let lower = mix(paint.texels[bottom * row + left], paint.texels[bottom * row + right], dx)
-    mix(upper, lower, dy)
+priv fn add_lit(mut out: Vec<u32>, paint: Paint, window: Window, light: f32) {
+    for y in window.top..window.top + window.height {
+        for x in window.left..window.left + window.width { out.push(lit(channels(paint.texels[(y * paint.w + x).to_u64()]), light)) }
+    }
+}
+
+priv fn shade_of(paint: Paint) -> Vec<f32> {
+    let count = paint.texels.len()
+    Vec.from_fn(count + 2, { i => if i < count { (paint.texels[i] >> 24).to_f32() } else { 0.0 } })
 }

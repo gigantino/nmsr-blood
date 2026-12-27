@@ -1,6 +1,6 @@
 namespace nmsr.web
 
-pub bundle Online = { nmsr.players.Players, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+pub bundle Online = { nmsr.players.Players, nmsr.render.Renderer, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 
 priv const ONE_YEAR_SECONDS: i64 = 31536000
 priv const NS_PER_SECOND: i64 = 1000000000
@@ -10,7 +10,7 @@ pub struct Site {
     pub caching: nmsr.settings.Caching
     pub samples: u32
     pub static_files: Option<str>
-    pub wardrobe: nmsr.armor.Wardrobe
+    pub props: nmsr.picture.Props
 }
 
 priv fn cache_control(site: Site, r: nmsr.request.Request) -> str {
@@ -31,12 +31,12 @@ priv fn paint(site: Site, r: nmsr.request.Request, player: nmsr.players.Player) 
     match r.mode {
         .Skin => nmsr.picture.draw_skin(r, player)?
         .Cape => nmsr.picture.draw_cape(r, player)?
-        _ => nmsr.picture.draw_model(r, player, site.wardrobe, site.samples)?
+        _ => nmsr.picture.draw_model(r, player, site.props, site.samples)?
     }
 }
 
 priv fn export(site: Site, r: nmsr.request.Request, player: nmsr.players.Player) -> http.Response needs { Online } fails { Failure } {
-    let model = nmsr.picture.export_model(r, player, site.wardrobe) catch { e => fail picture_failure(r, e) }
+    let model = nmsr.picture.export_model(r, player, site.props) catch { e => fail picture_failure(r, e) }
     http.Response.text(200, model)
         .with_content_type("application/json")
         .with_header("content-disposition", "attachment; filename=${r.entry.text()}.bbmodel")
